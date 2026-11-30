@@ -120,8 +120,9 @@ Setup refreshes an existing `rea` registration only when its launcher proves REA
 ownership. Foreign or unresolved launcher identity blocks setup before any
 backup or write, including an OpenCode legacy entry that migration would remove.
 Review the existing launcher and manually rename or remove that registration to
-approve replacing it. A different existing installation path is foreign to the
-current entrypoint; a path that cannot be resolved remains unknown. Cordis uses
+approve replacing it. A launcher of another installed `rea-agents` package or
+runtime remains owned with a stale state, and setup migrates it to the selected
+installation; a path that cannot be resolved remains unknown. Cordis uses
 its stable REA entry ID instead of launcher identity.
 Setup also retains valid environment overrides in REA's existing server entry,
 such as `REA_MCP_OUTPUT_SCHEMA_PROFILE`,
@@ -597,16 +598,31 @@ Read-only metadata and version checks time out after 10 seconds. This does not
 interrupt a package installation already in progress. If a probe cannot be
 stopped, the updater reports a cleanup failure.
 
+If the terminal's progress stream closes unexpectedly, the updater continues
+draining output so the package manager can finish. If you see a progress error,
+check `rea --version` before retrying. The installation may have completed.
+
 `rea update` installs the exact resolved
 release into the npm prefix or Bun global directory that owns the running
 package, then checks the new executable's version before reporting success.
-That verification covers the CLI version; it does not establish readiness of
-optional native providers such as Frida. Updates keep dependency lifecycle
-scripts disabled, so a native binding that needs an install or build step may
-remain unavailable. A later provider command reports its own load failure;
-retain that diagnostic and the owning installation path before choosing a manual
-repair. The updater does not download or rebuild the binding. It does not reopen
-onboarding. For npm installations, release lookup and
+That verification covers the CLI version. Separately, `optionalProviderReadiness`
+reports whether the installed Frida module loads in a fresh Node process, in
+both human and structured output. Loading the module does not establish device
+access or instrumentation readiness. An unavailable optional provider keeps a
+verified update successful (`updated`, exit 0). An already-current owned
+installation is checked again without reinstalling; an unidentified installation
+has no readiness result.
+
+Updates keep dependency lifecycle scripts disabled. If Frida cannot load,
+inspect the returned diagnostic, recovery arguments and working directory.
+The manual recovery command runs only the resolved Frida package's install
+script, including when the dependency is hoisted; it may download or build the
+native binding. The updater never runs that command. Rerun `rea update` after
+repair to check readiness. An absent optional dependency requires reinstalling
+REA with optional dependencies included. A failed or unparseable probe remains
+`unknown` and does not imply that a binding is missing.
+
+The updater does not reopen onboarding. For npm installations, release lookup and
 installation both use npm's configured registry. Bun global updates require
 Bun 1.2.17 or later, which introduced `bun info`. The updater checks `bun --version`
 first and stops with an instruction to upgrade Bun manually if the version is
@@ -2277,10 +2293,12 @@ makes startup fail; it does not download or resolve another package. Changing
 package requests, cache roots, or runtimes selects a different installation. Doctor
 reports a registration of another installation as owned but stale, and setup
 refreshes it with a backup, when its script still resolves to the CLI script that
-an installed `node_modules/rea-agents/package.json` names. A removed cache entry
-leaves ownership unknown: restore the same installation first or manually remove
-the confirmed REA registration before running setup again. A global installation
-provides a more durable path.
+an installed `node_modules/rea-agents/package.json` names. When npm has removed
+the npx cache entry that `npx rea-agents setup` saved, doctor reports the
+registration as owned but stale, and `npx rea-agents@latest setup` replaces it
+with a backup. Other removed installations leave ownership unknown: restore the
+same installation first or manually remove the confirmed REA registration before
+running setup again. A global installation provides a more durable path.
 
 ## Package runners and global installation
 
@@ -2371,38 +2389,30 @@ without asking npm to resolve the workspace's dependency graph.
 
 ### Global installation wrapper
 
-The optional curl wrapper installs only the global npm package:
+The optional curl wrapper installs only the global npm package. Review an
+installer from a release tag before running it. This example uses 6.10.1.
+Replace the version to install a different release.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/morluto/rea/main/install.sh | bash
+rea_version=6.10.1
+curl -fsSL "https://raw.githubusercontent.com/morluto/rea/rea-agents-${rea_version}/install.sh" -o rea-install.sh &&
+  less rea-install.sh &&
+  bash rea-install.sh --version "$rea_version"
 ```
 
-It prints the version, runtime, npm command, and destination before installing. When a controlling terminal exists it starts `rea setup`; otherwise it prints the command to run later.
+The tag selects the script revision. `--version` selects the npm package
+version. These commands do not verify a signature on the downloaded script. The
+script prints the version, runtime, npm command, and destination before
+installing. When a controlling terminal exists, it starts `rea setup`. Otherwise,
+it prints the command to run later.
 
-Pass options with `bash -s --`:
+The default-branch URL tracks `main` and is not a pinned release. Use it only
+when that moving script is intentional:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/morluto/rea/main/install.sh |
   bash -s -- --dry-run
 ```
-
-To review a version-pinned installer before running it, select the release
-version, download its tagged script, and inspect the downloaded file:
-
-```bash
-rea_version=6.7.0
-curl -fsSL "https://raw.githubusercontent.com/morluto/rea/rea-agents-${rea_version}/install.sh" -o rea-install.sh
-less rea-install.sh
-```
-
-After reviewing it, install the same package version:
-
-```bash
-bash rea-install.sh --version "$rea_version"
-```
-
-The tag pins the selected script revision; `--version` selects the npm package
-version. Neither command verifies a signature on the downloaded script.
 
 Supported options are `--version <semver>`, `--dry-run`, `--no-setup`, `--no-prompt`, and `--verbose`. Neither `--no-prompt` nor a non-interactive shell grants permission to install external dependencies.
 
