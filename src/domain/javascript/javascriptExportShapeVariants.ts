@@ -1,3 +1,4 @@
+import { addToMapSet } from "../addToMapSet.js";
 import { appendToMapList } from "../appendToMapList.js";
 import { canonicalJson } from "../comparisonSemantics.js";
 import { digestCanonicalValue } from "../canonicalDigest.js";
@@ -63,8 +64,8 @@ export const pairJavaScriptExportShapeVariants = (
     const rightIndex = rightOccurrence.index;
     const edgeKey = `${String(leftIndex)}:${String(rightIndex)}`;
     appendToMapList(edges, edgeKey, leftOccurrence.discriminant);
-    addTarget(leftTargets, leftIndex, rightIndex);
-    addTarget(rightTargets, rightIndex, leftIndex);
+    addToMapSet(leftTargets, leftIndex, rightIndex);
+    addToMapSet(rightTargets, rightIndex, leftIndex);
   }
   const pairs = reciprocalPairs(leftTargets, rightTargets, edges);
   const pairedLeft = new Set(pairs.map(({ leftIndex }) => leftIndex));
@@ -113,19 +114,16 @@ export const buildJavaScriptExportShapeChanges = (
       ? []
       : diffPair(left, right, pair.discriminant, input.evidenceLinks);
   });
-  const unpairedLeft = input.pairing.unpairedLeft.flatMap((index) => {
-    const shape = input.leftShapes[index];
-    return shape === undefined
-      ? []
-      : [unpairedChange("left", shape, input.evidenceLinks)];
-  });
-  const unpairedRight = input.pairing.unpairedRight.flatMap((index) => {
-    const shape = input.rightShapes[index];
-    return shape === undefined
-      ? []
-      : [unpairedChange("right", shape, input.evidenceLinks)];
-  });
-  return [...paired, ...unpairedLeft, ...unpairedRight];
+  for (const [side, indexes, shapes] of [
+    ["left", input.pairing.unpairedLeft, input.leftShapes],
+    ["right", input.pairing.unpairedRight, input.rightShapes],
+  ] as const)
+    indexes.forEach((index) => {
+      const shape = shapes[index];
+      if (shape !== undefined)
+        paired.push(unpairedChange(side, shape, input.evidenceLinks));
+    });
+  return paired;
 };
 
 /** List observed property names per retained variant, including unknown values. */
@@ -233,16 +231,6 @@ const reciprocalPairs = (
   return pairs.sort((first, second) =>
     compareDiscriminants(first.discriminant, second.discriminant),
   );
-};
-
-const addTarget = (
-  map: Map<number, Set<number>>,
-  source: number,
-  target: number,
-): void => {
-  const values = map.get(source) ?? new Set<number>();
-  values.add(target);
-  map.set(source, values);
 };
 
 const indexesNotIn = (
