@@ -431,7 +431,7 @@ export function createGitHubApi({
           if (!Array.isArray(page.workflow_runs))
             throw new Error("failure_listing_malformed");
           if (
-            page.workflow_runs.length >= 100 ||
+            page.workflow_runs.length > 100 ||
             page.total_count !== page.workflow_runs.length
           )
             truncated = true;
@@ -725,7 +725,7 @@ async function main() {
   const createdAfter = batchManifest.selection?.createdAfter;
   const failureIndex =
     typeof createdAfter === "string" &&
-    Number.isFinite(Date.parse(createdAfter))
+    Number.isFinite(parseGitHubTimestamp(createdAfter))
       ? await api.listRecentFailures(repository, createdAfter, defaultBranch)
       : undefined;
   await reportCiFailures({
