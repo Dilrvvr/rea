@@ -545,6 +545,29 @@ it("distinguishes an unreadable control file from a missing one", async () => {
   expect(report.limitations).not.toContain("control.tar held no control file.");
 });
 
+it("flags an unreadable conffiles file instead of reporting complete coverage", async () => {
+  const report = await parse(
+    debPackageFixture({
+      controlEntries: [
+        {
+          name: "./control",
+          content: "Package: hello\nVersion: 1.0\nArchitecture: all\n",
+        },
+        { name: "./conffiles", content: Buffer.from([0xff, 0xfe, 0x0a]) },
+      ],
+    }),
+  );
+  expect(report.control?.conffiles).toEqual({ present: true, count: null });
+  expect(report.coverage.status).toBe("partial");
+  expect(report.issues).toContainEqual(
+    expect.objectContaining({
+      kind: "malformed",
+      field: "conffiles",
+      detail: "conffiles is not valid UTF-8.",
+    }),
+  );
+});
+
 it("reports partial coverage when debian-binary is empty", async () => {
   const report = await parse(debPackageFixture({ debianBinary: "" }));
   expect(report.ar.format_version).toBeNull();
@@ -768,7 +791,15 @@ it("keeps the md5sums cross-check unknown when md5sums is not UTF-8", async () =
       ],
     }),
   );
-  expect(report.control?.md5sums.present).toBe(true);
+  expect(report.control?.md5sums).toEqual({ present: true, count: null });
+  expect(report.coverage.status).toBe("partial");
+  expect(report.issues).toContainEqual(
+    expect.objectContaining({
+      kind: "malformed",
+      field: "md5sums",
+      detail: "md5sums is not valid UTF-8.",
+    }),
+  );
   expect(report.md5sums_cross_check).toBeNull();
   expect(report.limitations).toContain(
     "md5sums is not readable UTF-8 text; the md5sums cross-check is unknown.",
