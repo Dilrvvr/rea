@@ -1,11 +1,21 @@
 import { hasBamlHeader } from "./managed/baml.js";
-import { LABVIEW_RSRC_MAGIC } from "./labview/labviewArtifact.js";
+import {
+  LABVIEW_RSRC_MAGIC,
+  startsWithLabviewRsrcMagic,
+} from "./labview/labviewArtifact.js";
 import type { ArtifactFormatId } from "./artifactGraph.js";
-import { hasAndroidBootImageMagic } from "./androidBootImageFormat.js";
-import { hasAndroidDtboMagic } from "./firmware/androidDtboFormat.js";
+import {
+  ANDROID_BOOT_MAGIC,
+  hasAndroidBootImageMagic,
+  hasAndroidBootImageMagicPrefix,
+} from "./androidBootImageFormat.js";
+import {
+  hasAndroidDtboMagic,
+  hasTruncatedAndroidDtboMagic,
+} from "./firmware/androidDtboFormat.js";
 import { hasBinaryPlistHeaderPrefix } from "./apple/appleArchiveFormat.js";
-import { hasImage4Prefix } from "./apple/image4.js";
-import { hasApplePefMagic } from "./apple/pef.js";
+import { hasImage4Prefix, image4TruncatedMagicPrefix } from "./apple/image4.js";
+import { hasApplePefMagic, hasTruncatedApplePefMagic } from "./apple/pef.js";
 import {
   hasDfuSePrefix,
   isDfuSeFile,
@@ -50,7 +60,11 @@ import { amigaHunkPrefixDecision } from "./amigaHunk.js";
 import { hasBfltMagic } from "./bfltExecutable.js";
 import { hasMqlProgramMagic } from "./mqlProgram.js";
 import { hasNroMagic, hasNsoMagic } from "./switchExecutable.js";
-import { hasUnityFsHeader } from "./unityfsFormat.js";
+import {
+  hasUnityFsHeader,
+  hasUnityFsHeaderPrefix,
+  UNITYFS_SIGNATURE,
+} from "./unityfsFormat.js";
 import { hasMftFileRecordHeader } from "./windows/ntfsMft.js";
 import {
   hasMamSignature,
@@ -90,10 +104,11 @@ import {
   hasBink2Header,
   hasOggOpusHeader,
   hasRiffXma2Header,
+  hasTruncatedVulkanPipelineCacheMagic,
   hasVulkanPipelineCacheHeader,
 } from "./mediaAssetFormats.js";
 import { hasWxapkgEncryptedMagic, hasWxapkgMagic } from "./wxapkgFormat.js";
-import { swfSignature } from "./swfSignature.js";
+import { swfSignature, truncatedSwfSignature } from "./swfSignature.js";
 import { hasZipSignature } from "./zipPackageFormat.js";
 
 export const STANDALONE_ARTIFACT_FORMATS = [
@@ -186,10 +201,9 @@ const megaDriveLayout = (
     ? layout
     : undefined;
 };
-const hasLabviewRsrcHeader = (prefix: Buffer): boolean =>
-  prefix.length >= LABVIEW_RSRC_MAGIC.length &&
-  prefix.subarray(0, LABVIEW_RSRC_MAGIC.length).toString("latin1") ===
-    LABVIEW_RSRC_MAGIC;
+const hasLabviewRsrcHeader = (prefix: Buffer, fileSize: number): boolean =>
+  prefix.length >= Math.min(fileSize, LABVIEW_RSRC_MAGIC.length) &&
+  startsWithLabviewRsrcMagic(prefix);
 
 export const ARTIFACT_FORMAT_RECOGNIZERS = [
   ({ prefix, fileSize }) => {
@@ -208,15 +222,32 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
       ? undefined
       : { state: "recognized", format: "tar" },
   when("godot-pck", hasGodotPckHeader),
-  when("unityfs", hasUnityFsHeader),
-  when(
-    "wxapkg",
-    (prefix) => hasWxapkgEncryptedMagic(prefix) || hasWxapkgMagic(prefix),
-  ),
-  when("apple-img4", hasImage4Prefix),
-  when("apple-pef", hasApplePefMagic),
-  when("mql-program", hasMqlProgramMagic),
-  when("romfs", hasRomfsMagic),
+  ({ prefix, fileSize }) =>
+    hasUnityFsHeader(prefix) ||
+    (fileSize < UNITYFS_SIGNATURE.length && hasUnityFsHeaderPrefix(prefix))
+      ? { state: "recognized", format: "unityfs" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasWxapkgEncryptedMagic(prefix, fileSize) || hasWxapkgMagic(prefix)
+      ? { state: "recognized", format: "wxapkg" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasImage4Prefix(prefix) ||
+    image4TruncatedMagicPrefix(prefix, fileSize) !== undefined
+      ? { state: "recognized", format: "apple-img4" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasApplePefMagic(prefix) || hasTruncatedApplePefMagic(prefix, fileSize)
+      ? { state: "recognized", format: "apple-pef" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasMqlProgramMagic(prefix, fileSize)
+      ? { state: "recognized", format: "mql-program" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasRomfsMagic(prefix, fileSize)
+      ? { state: "recognized", format: "romfs" }
+      : undefined,
   ({ prefix }) => {
     const reason = tarHeaderRefusal(prefix);
     return reason === undefined
@@ -225,16 +256,29 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
   },
   when("dds", hasDdsHeader),
   when("glb", hasGlbHeader),
-  when("ktx", hasKtx1Identifier),
-  when("ktx2", hasKtx2Identifier),
+  ({ prefix, fileSize }) =>
+    hasKtx1Identifier(prefix, fileSize)
+      ? { state: "recognized", format: "ktx" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasKtx2Identifier(prefix, fileSize)
+      ? { state: "recognized", format: "ktx2" }
+      : undefined,
   ({ prefix, fileSize }) =>
     hasOggOpusHeader(prefix, fileSize)
       ? { state: "recognized", format: "ogg-opus" }
       : undefined,
   when("riff-xma2", hasRiffXma2Header),
   when("bink2", hasBink2Header),
-  when("vulkan-pipeline-cache", hasVulkanPipelineCacheHeader),
-  when("uimage", hasUImageMagic),
+  ({ prefix, fileSize }) =>
+    hasVulkanPipelineCacheHeader(prefix) ||
+    hasTruncatedVulkanPipelineCacheMagic(prefix, fileSize)
+      ? { state: "recognized", format: "vulkan-pipeline-cache" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasUImageMagic(prefix, fileSize)
+      ? { state: "recognized", format: "uimage" }
+      : undefined,
   ({ prefix }) => {
     const mcuboot = recognizeMcubootPrefix(prefix);
     if (mcuboot === undefined) return undefined;
@@ -242,11 +286,29 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
       ? { state: "recognized", format: "mcuboot" }
       : { state: "refused", format: "mcuboot", reason: MCUBOOT_V1_REFUSAL };
   },
-  when("nso", hasNsoMagic),
-  when("nro", hasNroMagic),
-  when("android-boot-image", hasAndroidBootImageMagic),
-  when("android-dtbo", hasAndroidDtboMagic),
-  when("android-vbmeta", hasAndroidVbmetaMagic),
+  ({ prefix, fileSize }) =>
+    hasNsoMagic(prefix, fileSize)
+      ? { state: "recognized", format: "nso" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasNroMagic(prefix, fileSize)
+      ? { state: "recognized", format: "nro" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasAndroidBootImageMagic(prefix) ||
+    (fileSize < ANDROID_BOOT_MAGIC.length &&
+      hasAndroidBootImageMagicPrefix(prefix))
+      ? { state: "recognized", format: "android-boot-image" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasAndroidDtboMagic(prefix) ||
+    hasTruncatedAndroidDtboMagic(prefix, fileSize)
+      ? { state: "recognized", format: "android-dtbo" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasAndroidVbmetaMagic(prefix, fileSize)
+      ? { state: "recognized", format: "android-vbmeta" }
+      : undefined,
   whenClaimed("android-ota-payload", recognizeAndroidOtaPayload),
   whenClaimed("ubi-image", recognizeUbiImage),
   whenClaimed("android-sparse-image", recognizeAndroidSparseImage),
@@ -266,7 +328,10 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
           neededPrefixBytes: claim.bytes,
         };
   },
-  when("bflt", hasBfltMagic),
+  ({ prefix, fileSize }) =>
+    hasBfltMagic(prefix, fileSize)
+      ? { state: "recognized", format: "bflt" }
+      : undefined,
   ({ prefix, suffix, fileSize }) => {
     if (isTruncatedDfuSe(prefix, fileSize))
       return { state: "recognized", format: "dfuse" };
@@ -312,9 +377,16 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
     "windows-prefetch",
     (prefix) => hasPrefetchSignature(prefix) || hasMamSignature(prefix),
   ),
-  when("swf", (prefix) => swfSignature(prefix) !== undefined),
+  ({ prefix, fileSize }) =>
+    swfSignature(prefix) !== undefined ||
+    truncatedSwfSignature(prefix, fileSize) !== undefined
+      ? { state: "recognized", format: "swf" }
+      : undefined,
   when("ntfs-mft", hasMftFileRecordHeader),
-  when("systemd-journal", hasSystemdJournalHeader),
+  ({ prefix, fileSize }) =>
+    hasSystemdJournalHeader(prefix, fileSize)
+      ? { state: "recognized", format: "systemd-journal" }
+      : undefined,
   ({ prefix, fileSize }) =>
     hasAuditdLogRecord(prefix) ||
     (prefix.length >= fileSize && isTruncatedAuditdRecordHeader(prefix))
@@ -330,18 +402,33 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
       ? { state: "recognized", format: "kubernetes-audit-log" }
       : undefined;
   },
-  when("evtx", hasEvtxHeader),
+  ({ prefix, fileSize }) =>
+    hasEvtxHeader(prefix, fileSize)
+      ? { state: "recognized", format: "evtx" }
+      : undefined,
   when("sqlite", hasSqliteHeader),
-  when("hermes-bytecode", hasHermesBytecodeHeader),
-  when("windows-shortcut", hasWindowsShortcutHeader),
+  ({ prefix, fileSize }) =>
+    hasHermesBytecodeHeader(prefix, fileSize)
+      ? { state: "recognized", format: "hermes-bytecode" }
+      : undefined,
+  ({ prefix, fileSize }) =>
+    hasWindowsShortcutHeader(prefix, fileSize)
+      ? { state: "recognized", format: "windows-shortcut" }
+      : undefined,
   when("deb", hasDebPackageHeader),
   when("ar", (prefix) => arArchiveKind(prefix) !== undefined),
-  when("dotnet-resources", hasDotnetResourcesHeader),
+  ({ prefix, fileSize }) =>
+    hasDotnetResourcesHeader(prefix, fileSize)
+      ? { state: "recognized", format: "dotnet-resources" }
+      : undefined,
   ({ prefix, fileSize }) =>
     hasEspNvsHeader(prefix, fileSize)
       ? { state: "recognized", format: "esp-nvs" }
       : undefined,
-  when("baml", hasBamlHeader),
+  ({ prefix, fileSize }) =>
+    hasBamlHeader(prefix, fileSize)
+      ? { state: "recognized", format: "baml" }
+      : undefined,
   when("lua-bytecode", hasLuaBytecodeHeader),
   when("python-pyc", (prefix) => {
     const observed = observePythonBytecodePrefix(prefix);
@@ -361,7 +448,10 @@ export const ARTIFACT_FORMAT_RECOGNIZERS = [
     }
     return { state: "recognized", format: "devicetree" };
   },
-  when("labview-rsrc", hasLabviewRsrcHeader),
+  ({ prefix, fileSize }) =>
+    hasLabviewRsrcHeader(prefix, fileSize)
+      ? { state: "recognized", format: "labview-rsrc" }
+      : undefined,
   when("plist", hasBinaryPlistHeaderPrefix),
   ({ prefix, fileSize }) =>
     megaDriveLayout(prefix, fileSize) === "plain"

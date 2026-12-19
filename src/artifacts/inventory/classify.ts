@@ -67,6 +67,7 @@ import { artifactFormatDescriptor } from "../artifactFormats.js";
 import { admitEsp8266ImageHeader } from "../../domain/firmware/espImage.js";
 import { espImageReaderFailure } from "../EspImageArtifactReader.js";
 import { BinaryReader, hasXarMagic } from "../../domain/binaryContainer.js";
+import { hasTruncatedXarMagicPrefix } from "../../domain/macosPkgFormat.js";
 import {
   classifyStableRootArtifactHandle,
   type HashResult,
@@ -76,7 +77,10 @@ import type {
   ArtifactInventoryRootNativeFacts,
 } from "./types.js";
 import { readFatSliceHeaders } from "../../domain/apple/machoContainer.js";
-import { hasDiskImageSignature } from "../../domain/apple/diskImageFormat.js";
+import {
+  hasDiskImageSignature,
+  rawDiskImageHeaderTruncation,
+} from "../../domain/apple/diskImageFormat.js";
 import {
   DFUSE_SUFFIX_BYTES,
   hasDfuSePrefix,
@@ -497,13 +501,26 @@ const classifyRootFormat = async (
       admission: zipRootPackageFormat(lower),
       rootNativeFacts: NO_ROOT_NATIVE_FACTS,
     };
-  if (lower.endsWith(".pkg") && hasXarMagic(evidence.prefix))
-    return { admission: "pkg", rootNativeFacts: NO_ROOT_NATIVE_FACTS };
   if (
-    lower.endsWith(".dmg") &&
-    (await hasDiskImageSignature(archiveBytes, read))
+    lower.endsWith(".pkg") &&
+    (hasXarMagic(evidence.prefix) ||
+      hasTruncatedXarMagicPrefix(evidence.prefix, archiveBytes))
   )
-    return { admission: "dmg", rootNativeFacts: NO_ROOT_NATIVE_FACTS };
+    return { admission: "pkg", rootNativeFacts: NO_ROOT_NATIVE_FACTS };
+  if (lower.endsWith(".dmg")) {
+    const truncation = rawDiskImageHeaderTruncation(
+      evidence.prefix,
+      archiveBytes,
+    );
+    if (truncation !== undefined)
+      throw truncatedArtifact(
+        "dmg",
+        `${truncation.label} requires ${String(truncation.requiredBytes)} bytes, with only ${String(truncation.availableBytes)} bytes available at offset ${String(truncation.offset)}.`,
+        truncation,
+      );
+    if (await hasDiskImageSignature(archiveBytes, read))
+      return { admission: "dmg", rootNativeFacts: NO_ROOT_NATIVE_FACTS };
+  }
   if (
     await probeUefiFlashImage(handle, signal, {
       fileSize: archiveBytes,
