@@ -242,32 +242,116 @@ def link_relations(attributes):
     return (attributes.get("rel") or "").lower().split()
 
 
+HTML_RAW_TEXT = (*HTMLParser.CDATA_CONTENT_ELEMENTS, "xmp", "iframe", "noembed", "noframes")
+HTML_TEXT_WITH_ENTITIES = ("title", "textarea")
+
+
+class ElementContext:
+    FOREIGN_HTML_STARTS = frozenset((
+        "b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 "
+        "head hr i img li listing menu meta nobr ol p pre ruby s small span strong "
+        "strike sub sup table tt u ul var"
+    ).split())
+    HTML_VOID_ELEMENTS = frozenset((
+        "area base basefont bgsound br col embed frame hr img input keygen link "
+        "meta param source track wbr"
+    ).split())
+
+    def __init__(self):
+        self.elements = []
+
+    @staticmethod
+    def _accepts_html(element, tag):
+        name, namespace, html_integration = element
+        if html_integration or namespace == "html":
+            return True
+        if namespace != "math":
+            return False
+        if name == "annotation-xml":
+            return tag == "svg"
+        return name in ("mi", "mo", "mn", "ms", "mtext") and tag not in ("mglyph", "malignmark")
+
+    def namespace_for(self, tag, attrs):
+        if self.elements and not self._accepts_html(self.elements[-1], tag):
+            if tag in self.FOREIGN_HTML_STARTS or (
+                tag == "font" and any(name in ("color", "face", "size") for name, _ in attrs)
+            ):
+                return "html"
+            return self.elements[-1][1]
+        return tag if tag in ("svg", "math") else "html"
+
+    def start(self, tag, attrs, self_closing):
+        namespace = self.namespace_for(tag, attrs)
+        if namespace == "html":
+            while self.elements and not self._accepts_html(self.elements[-1], tag):
+                self.elements.pop()
+            if tag != "template" and tag not in self.HTML_VOID_ELEMENTS:
+                self.elements.append((tag, namespace, False))
+        elif not self_closing:
+            html_integration = (
+                namespace == "svg" and tag in ("foreignobject", "desc", "title")
+            ) or (
+                namespace == "math" and tag == "annotation-xml"
+                and (dict(attrs).get("encoding") or "").lower() in ("text/html", "application/xhtml+xml")
+            )
+            self.elements.append((tag, namespace, html_integration))
+        return namespace
+
+    def end(self, tag):
+        for index in range(len(self.elements) - 1, -1, -1):
+            if self.elements[index][0] == tag:
+                del self.elements[index:]
+                return False
+        return tag == "template"
+
+
 class HeadTitleParser(HTMLParser):
     """Track active head scope and collect title text for authored pages."""
 
-    TEXT_WITH_ENTITIES = ("title", "textarea")
-    CDATA_CONTENT_ELEMENTS = (
-        *HTMLParser.CDATA_CONTENT_ELEMENTS, *TEXT_WITH_ENTITIES,
-        "xmp", "iframe", "noembed", "noframes",
-    )
+    AFTER_HEAD_CONTENT = {"base", "basefont", "bgsound", "link", "meta", "title", "noframes", "script", "style", "template"}
+    HEAD_CONTENT = AFTER_HEAD_CONTENT | {"noscript"}
+    TEXT_WITH_ENTITIES = HTML_TEXT_WITH_ENTITIES
+    CDATA_CONTENT_ELEMENTS = (*HTML_RAW_TEXT, *TEXT_WITH_ENTITIES)
 
     def __init__(self):
         super().__init__()
         self.in_head = False
-        self.template_depth = 0
+        self.body_started = False
+        self._templates = []
+        self._elements = ElementContext()
         self.in_title = False
         self.titles = []
         self.head_end_position = None
         self.body_end_position = None
         self.html_end_position = None
 
+    @property
+    def template_depth(self):
+        return len(self._templates)
+
+    def _start_template_content(self, tag, attrs, self_closing):
+        namespace = self._templates[-1].start(tag, attrs, self_closing)
+        if namespace == "html" and tag == "template":
+            self._templates.append(ElementContext())
+        return namespace
+
     def handle_starttag(self, tag, attrs):
-        if tag == "template":
-            self.template_depth += 1
-        if self.template_depth:
+        if self._templates:
+            self._start_template_content(tag, attrs, self_closing=False)
             return
-        if tag == "head":
-            self.in_head = True
+        namespace = self._elements.start(tag, attrs, self_closing=False)
+        if tag == "template" and namespace != "html":
+            return
+        if not self.body_started:
+            before_head_end = self.head_end_position is None
+            head_content = self.HEAD_CONTENT if before_head_end else self.AFTER_HEAD_CONTENT
+            if tag in head_content or (tag == "head" and before_head_end):
+                self.in_head = True
+            elif tag not in ("html", "head"):
+                self._start_body()
+        if tag == "template":
+            self._templates.append(ElementContext())
+            return
         if self.in_head and tag == "title":
             self.in_title = True
             self.titles.append("")
@@ -275,44 +359,78 @@ class HeadTitleParser(HTMLParser):
             self.handle_head_tag(tag, attrs)
 
     def handle_startendtag(self, tag, attrs):
-        if tag == "template":
+        if self._templates:
+            namespace = self._start_template_content(tag, attrs, self_closing=True)
+            if namespace == "html" and tag in self.CDATA_CONTENT_ELEMENTS:
+                self.set_cdata_mode(tag)
+        elif (
+            (tag == "template" or tag in self.CDATA_CONTENT_ELEMENTS)
+            and self._elements.namespace_for(tag, attrs) == "html"
+        ):
             self.handle_starttag(tag, attrs)
+            if tag != "template":
+                self.set_cdata_mode(tag)
         else:
-            super().handle_startendtag(tag, attrs)
+            namespace = self._elements.namespace_for(tag, attrs)
+            if namespace == "html" and tag not in self._elements.HTML_VOID_ELEMENTS:
+                self.handle_starttag(tag, attrs)
+            else:
+                super().handle_startendtag(tag, attrs)
+
+    def set_cdata_mode(self, elem, *args, **kwargs):
+        """Enter text mode only for HTML elements, not foreign SVG or MathML names."""
+        context = self._templates[-1] if self._templates else self._elements
+        if not context.elements or context.elements[-1][:2] != (elem, "html"):
+            return
+        super().set_cdata_mode(elem, *args, **kwargs)
 
     def handle_head_tag(self, tag, attrs):
         pass
 
+    def _start_body(self):
+        self._close_head()
+        self.body_started = True
+
+    def _close_head(self):
+        if self.in_head and self.head_end_position is None:
+            self.head_end_position = self.getpos()
+        self.in_head = False
+
     def handle_endtag(self, tag):
-        if self.template_depth:
-            if tag == "template":
-                self.template_depth -= 1
+        if self._templates:
+            if self._templates[-1].end(tag):
+                self._templates.pop()
             return
+        self._elements.end(tag)
         if tag == "body" and self.body_end_position is None:
             self.body_end_position = self.getpos()
         if tag == "html" and self.html_end_position is None:
             self.html_end_position = self.getpos()
         if tag == "head":
-            if self.in_head and self.head_end_position is None:
-                self.head_end_position = self.getpos()
-            self.in_head = False
+            self._close_head()
         if tag == "title":
             self.in_title = False
 
     def handle_data(self, data):
-        if self.template_depth:
+        if self.template_depth or any(
+            tag in ("script", "style") for tag, _, _ in self._elements.elements
+        ):
             return
+        if data.startswith("\ufeff") and self.getpos() == (1, 0):
+            data = data[1:]
         if self.cdata_elem in self.TEXT_WITH_ENTITIES:
             data = unescape(data)
         if self.in_title:
             self.titles[-1] += data
+        elif not self.body_started and self.cdata_elem is None and data.strip(" \t\r\n\f"):
+            self._start_body()
         self.handle_page_text(data)
 
     def handle_page_text(self, data):
         pass
 
     def head_end_offset(self, source):
-        """Locate the first explicit head end tag in the same source."""
+        """Locate the explicit or implicit head boundary in the same source."""
         return self.end_offset(source, self.head_end_position)
 
     def body_end_offset(self, source):
@@ -583,7 +701,7 @@ def main():
             refresh_contributors(root)
         elif args.command == "check":
             sync_pages(root, check=True)
-            for name in ("prepare-website.py", "verify-website.py", "test-website.py", "test-website-agents.py", "test-website-files.py", "test-website-links.py"):
+            for name in ("prepare-website.py", "verify-website.py", "test-website.py", "test-website-agents.py", "test-website-files.py", "test-website-head.py", "test-website-links.py"):
                 run_script(root, name)
             subprocess.run(
                 [
@@ -591,6 +709,7 @@ def main():
                     "--test",
                     "website/worker.test.mjs",
                     "website/home-art-theme.test.mjs",
+                    "website/page-enhancements.test.mjs",
                     "website/language-suggestion.test.mjs",
                     "website/guide-search-casing.test.mjs",
                 ],

@@ -1,6 +1,7 @@
 """Check the public build artifacts and Markdown content contract."""
 
 import hashlib
+from html import escape
 import json
 from pathlib import Path
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from zipfile import ZipFile
 
 from bs4 import BeautifulSoup
+from markdown_it import MarkdownIt
 
 from website_agents import prepare_discovery, prepare_markdown
 
@@ -128,6 +130,27 @@ class AgentPublishingChecks(unittest.TestCase):
             for excluded in ("Copy", "Variant", "Menu", "Fin"):
                 self.assertNotIn(excluded, first)
             self.assertIn("Variant", page.with_suffix(".md").read_text())
+
+    def test_markdown_tables_keep_pipes_inside_evidence_cells(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            page = site / "guides/example/index.html"
+            page.parent.mkdir(parents=True)
+            page.write_text('<html><head></head><body><main>'
+                            '<section class="article-section" id="check"><h2>Check</h2>'
+                            '<table><tr><th>Command</th><th>Result</th></tr>'
+                            '<tr><td><code>ls | sort</code></td><td>Sorted files</td></tr></table>'
+                            '<table><tr><th>Read | write</th></tr><tr><td>Both</td></tr></table>'
+                            '</section></main></body></html>')
+            prepare_markdown(site)
+            soup = BeautifulSoup(page.read_text(), "html.parser")
+            section = json.loads(soup.find(id="section-markdown").string)["check"]
+            parser = MarkdownIt().enable("table")
+            for markdown in (page.with_suffix(".md").read_text(), section):
+                rendered = BeautifulSoup(parser.render(markdown), "html.parser")
+                self.assertEqual([cell.text for cell in rendered.select("th, td")],
+                                 ["Command", "Result", "ls | sort", "Sorted files", "Read | write", "Both"])
+                self.assertEqual(rendered.select_one("td code").text, "ls | sort")
 
     def test_reference_changes_invalidate_digest_and_yaml_scalars_are_parsed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -303,13 +326,14 @@ class AgentPublishingChecks(unittest.TestCase):
         parser = MarkdownIt("commonmark")
         url = "https://rea.tools/guides/demo/trace.png"
         labels = ("array[0] and ](other.png) or [", r"existing \](other.png)", "trailing \\")
+        labels += ("Use &copy; or &#65; with <file> and *literal*",)
         for label in labels:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
                 site = Path(directory)
                 page = site / "guides/demo/index.html"
                 page.parent.mkdir(parents=True)
                 page.write_text('<html><head></head><body><main><section class="article-section" id="fig">'
-                                f'<h2>Figure</h2><img src="trace.png" alt="{label}">'
+                                f'<h2>Figure</h2><img src="trace.png" alt="{escape(label)}">'
                                 '</section></main></body></html>')
                 prepare_markdown(site)
                 payload = BeautifulSoup(page.read_text(), "html.parser").find(id="section-markdown")
@@ -360,6 +384,23 @@ class AgentPublishingChecks(unittest.TestCase):
                     "https://rea.tools/guides/demo/chart%20(1.png",
                 ])
 
+    def test_literal_link_syntax_does_not_create_exported_links(self):
+        from website_references import markdown_references
+
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            page = site / "guides/demo/index.html"
+            page.parent.mkdir(parents=True)
+            page.write_text('<html><head></head><body><main><section class="article-section" id="demo">'
+                            '<h2>Example</h2><p>Type [label](path) or ![alt](image.png).</p>'
+                            '<a href="real">Real</a></section></main></body></html>')
+            prepare_markdown(site)
+            payload = BeautifulSoup(page.read_text(), "html.parser").find(id="section-markdown")
+            for content in (page.with_suffix(".md").read_text(), json.loads(payload.string)["demo"]):
+                self.assertEqual(list(markdown_references(content)), ["https://rea.tools/guides/demo/real"])
+                rendered = BeautifulSoup(MarkdownIt().render(content), "html.parser")
+                self.assertIn("Type [label](path) or ![alt](image.png).", rendered.get_text())
+
     def test_markdown_prose_keeps_literal_tags_and_entity_examples(self):
         from website_references import parse_markdown
 
@@ -385,7 +426,9 @@ class AgentPublishingChecks(unittest.TestCase):
             page.write_text('''<html><head><title>REA: test</title></head><body>
               <nav>Outside navigation</nav><main><aside>Shortened display paths.</aside>
               <h1>Inspect a program</h1><nav>Contents navigation</nav>
-              <ol><li><span class="flow-label">Read</span><span class="flow-node"><code>input.exe</code></span><span class="flow-note">Keep evidence.</span></li></ol>
+              <div class="toolbar home-page-nav"><button>Nested control</button>Home page navigation</div>
+              <p aria-hidden="true">Decorative label</p><p aria-hidden="TRUE" class>Uppercase attribute value.</p>
+              <ol><li><span class="flow-label extra">Read</span><span class="flow-node"><code>input.exe</code></span><span class="flow-note">Keep evidence.</span></li></ol>
               <p><a href="../other/?q=a%2Fb#code">Another guide</a></p>
               <pre><code>const value = a &lt; b ? "x_y" : "&amp;";\n  keepIndent();</code></pre>
               <details><summary>Evidence</summary><p>Hidden evidence remains available.</p></details>
@@ -403,10 +446,14 @@ class AgentPublishingChecks(unittest.TestCase):
             self.assertIn('const value = a < b ? "x_y" : "&";\n  keepIndent();', markdown)
             self.assertIn("Hidden evidence remains available.", markdown)
             self.assertIn("Shortened display paths.", markdown)
+            self.assertIn("Uppercase attribute value.", markdown)
             self.assertRegex(markdown, r"Read\s+`input\.exe`\s+Keep evidence\.")
             self.assertIn("https://rea.tools/zh-CN/guides/other/?q=a%2Fb#code", markdown)
             self.assertIn("https://rea.tools/assets/diagram.svg", markdown)
-            for text in ("Outside navigation", "Contents navigation", "Copy code", "doNotPublish"):
+            for text in (
+                "Outside navigation", "Contents navigation", "Copy code", "doNotPublish",
+                "Nested control", "Home page navigation", "Decorative label",
+            ):
                 self.assertNotIn(text, markdown)
             self.assertFalse(fixture.with_suffix(".md").exists())
             self.assertFalse(fallback.with_suffix(".md").exists())

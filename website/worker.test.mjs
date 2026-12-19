@@ -381,3 +381,126 @@ await test("Accept charset constraints and specificity apply to HTML ranges too"
     );
   }
 });
+
+await test("conditional sidecar responses require an actual Markdown asset", async () => {
+  for (const [condition, status] of [
+    [{ "If-None-Match": '"fallback"' }, 304],
+    [{ "If-Match": '"html"' }, 412],
+    [{ Range: "bytes=10-" }, 416],
+  ]) {
+    for (const type of ["text/html", "text/markdown"]) {
+      const env = assets();
+      const fetch = env.ASSETS.fetch;
+      const [header, value] = Object.entries(condition)[0];
+      const htmlConditions = [];
+      env.ASSETS.fetch = async (request) => {
+        if (!request.url.endsWith(".md")) {
+          htmlConditions.push(request.headers.get(header));
+          if (request.headers.has("Range"))
+            return new Response("/h1>", {
+              status: 206,
+              headers: { "Content-Type": "text/html" },
+            });
+          return fetch(request);
+        }
+        if (request.method === "HEAD") {
+          assert.equal(request.headers.has(header), false);
+          return new Response(null, { headers: { "Content-Type": type } });
+        }
+        return new Response(null, { status });
+      };
+      const response = await worker.fetch(
+        new Request("https://rea.tools/guide/", {
+          headers: { Accept: "text/markdown", ...condition },
+        }),
+        env,
+      );
+      const fallback = type === "text/html";
+      assert.deepEqual(htmlConditions, fallback ? [null, value] : [null]);
+      assert.equal(
+        response.status,
+        fallback ? (status === 416 ? 206 : 200) : status,
+      );
+      assert.equal(response.headers.get("Vary"), fallback ? null : "Accept");
+      assert.equal(
+        response.headers.get("Link")?.includes("text/markdown") ?? false,
+        !fallback,
+      );
+    }
+  }
+});
+
+await test("a failed Markdown lookup preserves the page and its validators", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const failure = new Error("sidecar unavailable");
+  for (const [accept, method, validator, status] of [
+    ["text/html", "GET", null, 200],
+    ["text/markdown", "HEAD", null, 200],
+    ["text/markdown", "GET", '"html"', 304],
+  ]) {
+    const env = assets();
+    const fetch = env.ASSETS.fetch;
+    env.ASSETS.fetch = async (request) => {
+      if (request.url.endsWith(".md")) throw failure;
+      return fetch(request);
+    };
+    const headers = new Headers({ Accept: accept });
+    if (validator) headers.set("If-None-Match", validator);
+    const response = await worker.fetch(
+      new Request("https://rea.tools/guide/", { method, headers }),
+      env,
+    );
+    assert.deepEqual(warn.mock.calls.at(-1).arguments, [
+      "Markdown asset lookup failed",
+      failure,
+    ]);
+    warn.mock.resetCalls();
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("ETag"), '"html"');
+    assert.doesNotMatch(response.headers.get("Link"), /text\/markdown/);
+    assert.equal(
+      await response.text(),
+      method === "GET" && status === 200 ? "<h1>Guide</h1>" : "",
+    );
+  }
+});
+
+await test("a failed Markdown metadata probe releases the conditional response", async () => {
+  const env = assets();
+  const fetch = env.ASSETS.fetch;
+  let canceled = false;
+  const body = new ReadableStream({
+    cancel() {
+      canceled = true;
+    },
+  });
+  const candidate = new Response(body, { status: 412 });
+  env.ASSETS.fetch = async (request) => {
+    if (!request.url.endsWith(".md")) return fetch(request);
+    if (request.method === "HEAD") throw new Error("metadata unavailable");
+    return candidate;
+  };
+  const response = await worker.fetch(
+    new Request("https://rea.tools/guide/", {
+      headers: { Accept: "text/markdown", "If-Match": '"html"' },
+    }),
+    env,
+  );
+  assert.equal(canceled, true);
+  assert.equal(await response.text(), "<h1>Guide</h1>");
+});
+
+await test("a failed page fetch still propagates the original error", async () => {
+  const failure = new Error("page unavailable");
+  const env = {
+    ASSETS: {
+      async fetch() {
+        throw failure;
+      },
+    },
+  };
+  await assert.rejects(
+    worker.fetch(new Request("https://rea.tools/guide/"), env),
+    (error) => error === failure,
+  );
+});

@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import Counter
+from dataclasses import dataclass
 from html import escape, unescape
 from html.parser import HTMLParser, attrfind_tolerant, tagfind_tolerant
 import json
@@ -15,13 +16,37 @@ from urllib.parse import quote, unquote, urlunsplit
 
 import polib
 
-from website_references import local_reference, reference_attributes
+from website import ElementContext, HeadTitleParser, HTML_RAW_TEXT, HTML_TEXT_WITH_ENTITIES
+from website_references import local_reference, reference_attributes, refresh_target, srcset_attribute, srcset_candidates, srcset_references
 
 
-VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+TEXT_ELEMENTS = frozenset((*HTML_RAW_TEXT, *HTML_TEXT_WITH_ENTITIES))
 INLINE = {"a", "abbr", "b", "bdi", "br", "cite", "code", "em", "i", "kbd", "mark", "s", "small", "span", "strong", "sub", "sup", "time", "u"}
-PROSE = {"a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "dt", "dd", "figcaption", "summary", "label", "button", "th", "td", "span", "strong", "small", "cite", "blockquote", "output"}
+PROSE = {"a", "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "dt", "dd", "figcaption", "caption", "summary", "label", "button", "th", "td", "span", "strong", "small", "cite", "blockquote", "output"}
 PROTECTED = {"code", "kbd", "pre", "script", "style", "svg", "math"}
+P_CLOSING_STARTS = frozenset((
+    "address article aside blockquote details dialog div dl fieldset figcaption figure "
+    "footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre search "
+    "section table ul dt dd"
+).split())
+P_SCOPE_BOUNDARIES = frozenset((
+    "applet", "button", "caption", "html", "marquee", "object", "table", "td", "th", "template",
+))
+LIST_ITEM_PARENTS = frozenset(("ol", "menu", "ul"))
+LIST_ITEM_SCOPE_BOUNDARIES = frozenset((
+    "applet", "caption", "html", "marquee", "menu", "object", "ol", "table", "td", "th", "template", "ul",
+))
+DEFINITION_ITEM_SCOPE_BOUNDARIES = frozenset((
+    "applet", "caption", "dl", "html", "marquee", "object", "table", "td", "th", "template",
+))
+TABLE_ITEM_SCOPE_BOUNDARIES = frozenset(("html", "table", "template"))
+TABLE_CELLS = ("td", "th")
+TABLE_ROWS = ("tr",)
+TABLE_SECTIONS = ("tbody", "thead", "tfoot")
+OPTGROUP_SCOPE_BOUNDARIES = frozenset((
+    "applet", "caption", "datalist", "html", "marquee", "object", "select", "table", "td", "th", "template",
+))
+OPTION_SCOPE_BOUNDARIES = OPTGROUP_SCOPE_BOUNDARIES | {"optgroup"}
 ATTRIBUTES = {"alt", "aria-label", "aria-description", "title", "placeholder"}
 PLACEHOLDER = re.compile(r"\{([a-zA-Z][a-zA-Z0-9_]*)\}")
 LITERALS = {"REA", "Reverse Engineer Anything", "REA · Reverse Engineer Anything", "GitHub", "Discord", "FAQ", "MCP", "CLI", "CSV", "JSON", "HTML", "CSS", "JavaScript", "Electron", "Hopper", "Ghidra", "IDA", "Windows", "Linux", "macOS", "Notion", "DX-Ball", "TH04", "TH08", "TH095", "Aegis", "SHA-1", "HMAC", "Node.js", "Windows PowerShell", "macOS · Homebrew", "npm", "npx", "DOS", "PC-98"}
@@ -135,13 +160,16 @@ def language_markup(root, relative, code="en", available=None, suggestions=None,
 class Node:
     """Keep exact source spans so translating prose cannot reserialize code blocks."""
 
-    def __init__(self, tag, attrs, start, open_end, line, *, parent=None):
+    def __init__(self, tag, attrs, start, open_end, line, *, parent=None, namespace="html"):
         self.tag, self.attrs, self.start, self.open_end = tag, dict(attrs), start, open_end
         self.end_start, self.end, self.line = open_end, open_end, line
+        self.namespace = namespace
         self.attribute_spans = None
         self.children = []
         self.parent = parent
-        self.in_template = tag == "template" or (parent is not None and parent.in_template)
+        self.in_template = (tag == "template" and namespace == "html") or (
+            parent is not None and parent.in_template
+        )
 
 
 class Document(HTMLParser):
@@ -157,8 +185,15 @@ class Document(HTMLParser):
         self.root = Node("document", [], 0, 0, 1)
         self.root.end = self.root.end_start = len(source)
         self.stack, self.nodes = [self.root], []
+        self.elements = ElementContext()
+        self.element_nodes, self.dom_stack = [], [self.root]
         self.feed(source)
         self.close()
+        while (
+            len(self.stack) > 1 and self.stack[-1].namespace == "html"
+            and self.stack[-1].tag in ("p", "head", "body", "html")
+        ):
+            self._close_implicit(self.stack[-1], len(source))
         if len(self.stack) != 1:
             raise ValueError(f"Unclosed HTML element: {self.stack[-1].tag}")
 
@@ -167,9 +202,122 @@ class Document(HTMLParser):
         return self.offsets[line - 1] + column
 
     def handle_starttag(self, tag, attrs):
+        self._start_tag(tag, attrs, self_closing=False)
+
+    def _close_implicit(self, node, position):
+        self.stack.pop()
+        node.end_start = node.end = position
+        if self.dom_stack[-1] is node:
+            self.dom_stack.pop()
+        if self.element_nodes and self.element_nodes[-1] is node:
+            self.element_nodes.pop()
+        self.elements.end(node.tag)
+
+    def _close_paragraph(self, position):
+        for open_node in reversed(self.stack[1:]):
+            if open_node.namespace != "html":
+                return
+            if open_node.tag == "p":
+                if self.stack[-1] is not open_node:
+                    raise ValueError(f"Unclosed HTML element: {self.stack[-1].tag}")
+                self._close_implicit(open_node, position)
+                return
+            if open_node.tag in P_SCOPE_BOUNDARIES:
+                return
+
+    def _close_implied_paragraph(self, tag):
+        for open_node in reversed(self.stack[1:]):
+            if open_node.tag == tag:
+                break
+            if open_node.namespace != "html" or open_node.tag != "p":
+                return
+        else:
+            return
+        position = self.position()
+        while self.stack[-1].tag != tag:
+            self._close_implicit(self.stack[-1], position)
+
+    def _close_implied_list_item(self, position):
+        for index in range(len(self.stack) - 1, 0, -1):
+            open_node = self.stack[index]
+            if open_node.namespace != "html" or open_node.tag in LIST_ITEM_SCOPE_BOUNDARIES:
+                return
+            if open_node.tag != "li":
+                continue
+            for child in self.stack[index + 1:]:
+                if child.namespace != "html" or child.tag != "p":
+                    raise ValueError(f"Unclosed HTML element: {child.tag}")
+            while len(self.stack) > index:
+                self._close_implicit(self.stack[-1], position)
+            return
+
+    def _close_implied_definition_item(self, position, parent_tag=None):
+        for index in range(len(self.stack) - 1, 0, -1):
+            open_node = self.stack[index]
+            if open_node.namespace != "html" or open_node.tag == parent_tag or open_node.tag in DEFINITION_ITEM_SCOPE_BOUNDARIES:
+                return
+            if open_node.tag not in ("dt", "dd"):
+                continue
+            if parent_tag is not None:
+                parent = open_node.parent
+                if open_node.tag != "dd" or parent.tag != parent_tag:
+                    return
+                if parent_tag == "div" and (parent.parent is None or parent.parent.tag != "dl"):
+                    return
+            for child in self.stack[index + 1:]:
+                if child.namespace != "html" or child.tag != "p":
+                    raise ValueError(f"Unclosed HTML element: {child.tag}")
+            while len(self.stack) > index:
+                self._close_implicit(self.stack[-1], position)
+            return
+
+    def _close_implied_item(self, position, tags, boundaries):
+        for index in range(len(self.stack) - 1, 0, -1):
+            open_node = self.stack[index]
+            if open_node.namespace != "html" or open_node.tag in boundaries:
+                return
+            if open_node.tag not in tags:
+                continue
+            for child in self.stack[index + 1:]:
+                if child.namespace != "html" or child.tag != "p":
+                    raise ValueError(f"Unclosed HTML element: {child.tag}")
+            while len(self.stack) > index:
+                self._close_implicit(self.stack[-1], position)
+            return
+
+    def _start_tag(self, tag, attrs, *, self_closing):
         start = self.position()
+        if tag not in HeadTitleParser.HEAD_CONTENT and (head := self._open_head()):
+            self._close_implicit(head, start)
+        namespace = self.elements.namespace_for(tag, attrs)
+        if namespace == "html" and tag == "li":
+            self._close_implied_list_item(start)
+        if namespace == "html" and tag in ("dt", "dd"):
+            self._close_implied_definition_item(start)
+        if namespace == "html" and tag in P_CLOSING_STARTS:
+            self._close_paragraph(start)
+        if namespace == "html" and tag in (*TABLE_CELLS, *TABLE_ROWS, *TABLE_SECTIONS):
+            self._close_implied_item(start, TABLE_CELLS, TABLE_ITEM_SCOPE_BOUNDARIES)
+        if namespace == "html" and tag in (*TABLE_ROWS, *TABLE_SECTIONS):
+            self._close_implied_item(start, TABLE_ROWS, TABLE_ITEM_SCOPE_BOUNDARIES)
+        if namespace == "html" and tag in TABLE_SECTIONS:
+            self._close_implied_item(start, TABLE_SECTIONS, TABLE_ITEM_SCOPE_BOUNDARIES)
+        if namespace == "html" and tag in ("option", "optgroup", "hr"):
+            self._close_implied_item(start, ("option",), OPTION_SCOPE_BOUNDARIES)
+        if namespace == "html" and tag in ("optgroup", "hr"):
+            self._close_implied_item(start, ("optgroup",), OPTGROUP_SCOPE_BOUNDARIES)
+        namespace = self.elements.start(tag, attrs, self_closing)
+        tracked = (
+            (namespace != "html" and not self_closing)
+            or (namespace == "html" and tag != "template" and tag not in ElementContext.HTML_VOID_ELEMENTS)
+        )
+        remaining = len(self.elements.elements) - int(tracked)
+        while len(self.element_nodes) > remaining:
+            closed = self.element_nodes.pop()
+            del self.dom_stack[self.dom_stack.index(closed):]
         raw = self.get_starttag_text()
-        node = Node(tag, attrs, start, start + len(raw), self.getpos()[0], parent=self.stack[-1])
+        node = Node(tag, attrs, start, start + len(raw), self.getpos()[0],
+                    parent=self.dom_stack[-1], namespace=namespace)
         if self.track_attribute_spans and attrs:
             node.attribute_spans = {}
             cursor = tagfind_tolerant.match(raw, 1).end()
@@ -179,31 +327,98 @@ class Document(HTMLParser):
                     raise ValueError(f"Cannot locate {name} on line {node.line}")
                 cursor = match.end()
                 value = match[3]
-                if name in node.attribute_spans or not value:
+                if name in node.attribute_spans:
                     node.attribute_spans[name] = None
+                elif value is None:
+                    offset = start + match.end(1)
+                    node.attribute_spans[name] = (offset, offset, "=")
                 else:
                     node.attribute_spans[name] = (
-                        start + match.start(3), start + match.end(3)
+                        start + match.start(3), start + match.end(3), ""
                     )
         node.parent.children.append(node)
         self.nodes.append(node)
-        if tag not in VOID:
+        if namespace != "html" or tag not in ElementContext.HTML_VOID_ELEMENTS:
             self.stack.append(node)
+            if namespace == "html" or not self_closing:
+                self.dom_stack.append(node)
+        if tracked:
+            self.element_nodes.append(node)
+        return namespace
 
     def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-        if tag not in VOID:
-            self.stack.pop()
+        namespace = self._start_tag(tag, attrs, self_closing=True)
+        if namespace == "html":
+            if tag in TEXT_ELEMENTS:
+                self.set_cdata_mode(tag)
+            return
+        self.stack.pop()
 
     def handle_endtag(self, tag):
+        if tag in ("body", "html") and (head := self._open_head()):
+            self._close_implicit(head, self.position())
+        if tag == "html":
+            while (
+                len(self.stack) > 1 and self.stack[-1].namespace == "html"
+                and self.stack[-1].tag in ("p", "body")
+            ):
+                self._close_implicit(self.stack[-1], self.position())
+        if tag in ("optgroup", "datalist", "select"):
+            self._close_implied_item(self.position(), ("option",), OPTION_SCOPE_BOUNDARIES)
+        if tag in ("datalist", "select"):
+            self._close_implied_item(self.position(), ("optgroup",), OPTGROUP_SCOPE_BOUNDARIES)
+        if tag in (*TABLE_ROWS, *TABLE_SECTIONS, "table"):
+            self._close_implied_item(self.position(), TABLE_CELLS, TABLE_ITEM_SCOPE_BOUNDARIES)
+        if tag in (*TABLE_SECTIONS, "table"):
+            self._close_implied_item(self.position(), TABLE_ROWS, TABLE_ITEM_SCOPE_BOUNDARIES)
+        if tag == "table":
+            self._close_implied_item(self.position(), TABLE_SECTIONS, TABLE_ITEM_SCOPE_BOUNDARIES)
+        if tag in ("dl", "div") and self.stack[-1].tag != tag:
+            self._close_implied_definition_item(self.position(), parent_tag=tag)
+        if tag in LIST_ITEM_PARENTS and (len(self.stack) < 2 or self.stack[-1].tag != tag):
+            self._close_implied_list_item(self.position())
+        if len(self.stack) < 2 or self.stack[-1].tag != tag:
+            self._close_implied_paragraph(tag)
         if len(self.stack) < 2 or self.stack[-1].tag != tag:
             raise ValueError(f"Unbalanced HTML at line {self.getpos()[0]}: </{tag}>")
+        self.elements.end(tag)
         node = self.stack.pop()
         node.end_start = self.position()
         node.end = self.source.index(">", node.end_start) + 1
+        if self.element_nodes and self.element_nodes[-1] is node:
+            self.element_nodes.pop()
+        if self.dom_stack[-1] is node:
+            self.dom_stack.pop()
+
+    def handle_comment(self, data):
+        start = self.position()
+        opener_length = 4 if self.source.startswith("<!--", start) else 2
+        closer = self.source.find(">", start + opener_length + len(data))
+        end = len(self.source) if closer == -1 else closer + 1
+        node = Node("!--", [], start, end, self.getpos()[0], parent=self.dom_stack[-1])
+        node.end_start = start
+        node.parent.children.append(node)
+        self.nodes.append(node)
+
+    def _open_head(self):
+        node = self.stack[-1]
+        return node if node.tag == "head" and node.namespace == "html" else None
+
+    def _record_text(self, start, end):
+        if head := self._open_head():
+            raw = self.source[start:end]
+            content = raw.lstrip(" \t\r\n\f")
+            if unescape(content).strip(" \t\r\n\f"):
+                body_start = end - len(content)
+                if start < body_start:
+                    head.children.append((start, body_start))
+                self._close_implicit(head, body_start)
+                start = body_start
+        self.dom_stack[-1].children.append((start, end))
 
     def handle_data(self, data):
-        self.stack[-1].children.append((self.position(), self.position() + len(data)))
+        start = self.position()
+        self._record_text(start, start + len(data))
 
     def handle_entityref(self, name):
         self.record_reference(len(name) + 1)
@@ -216,7 +431,7 @@ class Document(HTMLParser):
         end = start + length
         if self.source.startswith(";", end):
             end += 1
-        self.stack[-1].children.append((start, end))
+        self._record_text(start, end)
 
 
 def translation_disabled(node):
@@ -241,7 +456,7 @@ def translatable(text):
 
 
 def inline(node):
-    return all(not isinstance(child, Node) or (child.tag in INLINE and inline(child)) for child in node.children)
+    return all(not isinstance(child, Node) or child.tag == "!--" or (child.tag in INLINE and inline(child)) for child in node.children)
 
 
 def unit_text(document, node):
@@ -256,7 +471,7 @@ def unit_text(document, node):
     def visit(child):
         if not isinstance(child, Node):
             parts.append(unescape(document.source[child[0]:child[1]]))
-        elif child.tag in {"code", "kbd"} or translation_disabled(child):
+        elif child.tag == "!--" or child.tag in {"code", "kbd"} or translation_disabled(child):
             parts.append(slot(document.source[child.start:child.end]))
         else:
             parts.append(slot(document.source[child.start:child.open_end]))
@@ -291,7 +506,7 @@ def document_prose_units(document, path):
         return "page:" + path
 
     def visit(node):
-        if skipped(node) or node.tag in {"head", "document"}:
+        if skipped(node) or node.tag in HTML_RAW_TEXT or node.tag in {"head", "document"}:
             if node.tag == "document":
                 for child in node.children:
                     if isinstance(child, Node):
@@ -334,6 +549,8 @@ def document_attribute_units(document, path):
         if skipped(node):
             continue
         names = set(ATTRIBUTES)
+        if node.namespace == "html" and node.tag in ("option", "optgroup", "track"):
+            names.add("label")
         if node.tag == "meta":
             name, property_key = head_meta_keys(node.attrs)
             if name in {"description", "twitter:image:alt"} or property_key == "og:image:alt":
@@ -393,13 +610,21 @@ def document_runtime(root, page, document, units):
 def figure_units(source, name):
     """Yield gettext keys and source nodes for translatable SVG labels."""
     context = "figure:" + name
-    for node in Document(source).nodes:
+    document = Document(source)
+    for node in document.nodes:
         if node.tag not in {"text", "title", "desc"} or skipped(node, protected=()):
             continue
-        if not any(isinstance(child, Node) for child in node.children):
-            text = unescape(source[node.open_end:node.end_start]).strip()
-            if translatable(text):
-                yield (context, text), node
+        children = [child for child in node.children if isinstance(child, Node)]
+        if any(child.tag != "!--" for child in children):
+            continue
+        if children:
+            text, slots = unit_text(document, node)
+            visible = PLACEHOLDER.sub("", text).strip()
+        else:
+            text = visible = unescape(source[node.open_end:node.end_start]).strip()
+            slots = {}
+        if translatable(visible):
+            yield (context, text), node, slots
 
 
 def source_catalog(root):
@@ -433,8 +658,8 @@ def source_catalog(root):
         entries[("runtime", text)].comment = note
     for path in sorted((site / "assets/figures").glob("*.svg")):
         source = path.read_text(encoding="utf-8")
-        for (context, text), node in figure_units(source, path.name):
-            add(context, text, {}, "website/public/assets/figures/" + path.name, node.line)
+        for (context, text), node, slots in figure_units(source, path.name):
+            add(context, text, slots, "website/public/assets/figures/" + path.name, node.line)
     return catalog
 
 
@@ -543,8 +768,8 @@ def attribute_edit(node, name, value):
     span = node.attribute_spans.get(name) if node.attribute_spans is not None else None
     if span is None:
         raise ValueError(f"Expected one explicit {name} attribute on line {node.line}")
-    start, end = span
-    return (start, end, '"' + escape(value, quote=True) + '"')
+    start, end, prefix = span
+    return (start, end, prefix + '"' + escape(value, quote=True) + '"')
 
 
 def apply_edits(source, edits):
@@ -562,10 +787,12 @@ def apply_edits(source, edits):
     return "".join(reversed(parts))
 
 
-def render_prose(source, relative, messages):
+def render_prose(source, relative, messages, *, units=None):
     """Translate complete units and restore validated original inline markup."""
+    if units is None:
+        units = prose_units(source, relative)
     edits = []
-    for context, text, slots, start, end, _ in prose_units(source, relative):
+    for context, text, slots, start, end, _ in units:
         translated = messages[(context, text)]
         if fields(text) != fields(translated):
             raise ValueError(f"{relative}: changed placeholders")
@@ -628,7 +855,7 @@ def replace_language_markup(source, root, relative, code, available, suggestions
     document = LanguageDocument(source)
     pickers = [
         node for node in document.nodes
-        if node.tag == "details" and "language-picker" in re.split(r"[ \t\r\n\f]+", node.attrs.get("class") or "")
+        if not node.in_template and node.tag == "details" and "language-picker" in re.split(r"[ \t\r\n\f]+", node.attrs.get("class") or "")
     ]
     if len(pickers) != 1:
         raise ValueError(f"{relative}: expected one language picker, found {len(pickers)}")
@@ -656,6 +883,8 @@ def rewrite_edition_tags(root, source_path, source, language, *, metadata=None, 
     resolved_site = site.resolve()
     replacements = []
     for node in Document(source, track_attribute_spans=True).nodes:
+        if node.in_template:
+            continue
         if "data-language" in node.attrs:
             continue
         if node.tag == "html":
@@ -668,6 +897,17 @@ def rewrite_edition_tags(root, source_path, source, language, *, metadata=None, 
                 else:
                     replacements.append((node.open_end - 1, node.open_end - 1, f' dir="{language["dir"]}"'))
         if node.tag == "meta":
+            target = refresh_target(node.tag, node.attrs)
+            if target is not None:
+                start, end, reference = target
+                content = node.attrs["content"]
+                value = relative_reference(
+                    reference, source_path, output_path, site,
+                    available, code, figures, resolved_site=resolved_site,
+                )
+                if value != reference:
+                    replacements.append(attribute_edit(node, "content", content[:start] + value + content[end:]))
+                continue
             name, property_key = head_meta_keys(node.attrs)
             if property_key == "og:url":
                 replacements.append(attribute_edit(node, "content", canonical))
@@ -679,14 +919,29 @@ def rewrite_edition_tags(root, source_path, source, language, *, metadata=None, 
         for attribute in reference_attributes(node.tag):
             if attribute not in node.attrs:
                 continue
-            reference = node.attrs[attribute]
             if attribute == "href" and node.tag == "link" and "canonical" in link_relations(node.attrs):
                 value = canonical
             else:
+                reference = node.attrs[attribute]
+                if reference is None:
+                    continue
                 value = relative_reference(
                     reference, source_path, output_path, site, available, code, figures, resolved_site=resolved_site,
                 )
             replacements.append(attribute_edit(node, attribute, value))
+        srcset_key = srcset_attribute(node.tag, node.attrs)
+        srcset = node.attrs.get(srcset_key)
+        if srcset:
+            edits = []
+            for reference, start, end in srcset_candidates(srcset):
+                value = relative_reference(
+                    reference, source_path, output_path, site,
+                    available, code, figures, resolved_site=resolved_site,
+                )
+                if value != reference:
+                    edits.append((start, end, value))
+            if edits:
+                replacements.append(attribute_edit(node, srcset_key, apply_edits(srcset, edits)))
     return apply_edits(source, replacements)
 
 
@@ -699,14 +954,14 @@ def render_attributes(source, relative, messages):
     return apply_edits(source, replacements)
 
 
-def render_page(root, source_path, language, messages, available, figures, page_languages, suggestions=None, *, runtime_labels, inventory=None):
+def render_page(root, source_path, language, messages, available, figures, page_languages, suggestions=None, *, runtime_labels, inventory=None, authored=None):
     """Create one complete translation, preserving routes, code, IDs and reference data."""
     from website import PageMetadata
     site = root / "website/public"
     relative = source_path.relative_to(site).as_posix()
     code = language["code"]
-    source = source_path.read_text(encoding="utf-8")
-    source = render_prose(source, relative, messages)
+    source = source_path.read_text(encoding="utf-8") if authored is None else authored.source
+    source = render_prose(source, relative, messages, units=None if authored is None else authored.prose)
     metadata = PageMetadata()
     source = render_attributes(source, relative, messages)
     metadata.feed(source)
@@ -724,18 +979,26 @@ def render_page(root, source_path, language, messages, available, figures, page_
     return replace_language_markup(source, root, relative, code, page_languages, suggestions, head_content=content, inventory=inventory)
 
 
+@dataclass(frozen=True)
+class PageTranslation:
+    source: str
+    prose: list[tuple[str, str, dict[str, str], int, int, int]]
+    required: set[tuple[str, str]]
+    runtime_labels: list[str]
+
+
 def required_messages(root, path, template, *, runtime_labels=None):
-    keys, _ = page_requirements(root, path, template, runtime_labels=runtime_labels)
-    return keys
+    return inspect_page_translation(root, path, template, runtime_labels=runtime_labels).required
 
 
-def page_requirements(root, path, template, *, runtime_labels=None, units=None):
+def inspect_page_translation(root, path, template, *, runtime_labels=None, units=None):
     """Collect required keys and ordered runtime labels from the same page document."""
     site = root / "website/public"
     relative = path.relative_to(site).as_posix()
     source = path.read_text(encoding="utf-8")
     document = Document(source)
-    required = {(unit[0], unit[1]) for unit in document_prose_units(document, relative)}
+    prose = document_prose_units(document, relative)
+    required = {(unit[0], unit[1]) for unit in prose}
     required.update((unit[0], unit[1]) for unit in document_attribute_units(document, relative))
     if runtime_labels is None:
         if units is None:
@@ -745,22 +1008,27 @@ def page_requirements(root, path, template, *, runtime_labels=None, units=None):
     figures = set()
     figure_root = (site / "assets/figures").resolve()
     for node in document.nodes:
-        for attribute in reference_attributes(node.tag):
-            reference = local_reference(node.attrs.get(attribute) or "")
+        if node.in_template:
+            continue
+        references = [node.attrs.get(attribute) or "" for attribute in reference_attributes(node.tag)]
+        references.extend(srcset_references(node.tag, node.attrs))
+        for value in references:
+            reference = local_reference(value)
             if reference is not None:
                 target = (path.parent / unquote(reference.path)).resolve()
                 if target.parent == figure_root:
                     figures.add("figure:" + target.name)
     if figures:
         required.update((entry.msgctxt, entry.msgid) for entry in template if entry.msgctxt in figures)
-    return required, runtime_labels
+    return PageTranslation(source, prose, required, runtime_labels)
 
 
-def render_fallback(root, path, language, page_languages, messages, suggestions=None, *, inventory=None):
+def render_fallback(root, path, language, page_languages, messages, suggestions=None, *, inventory=None, source=None):
     """Expose a clear English fallback instead of a stale or partially translated article."""
     relative = path.relative_to(root / "website/public").as_posix()
     code = language["code"]
-    source = path.read_text(encoding="utf-8")
+    if source is None:
+        source = path.read_text(encoding="utf-8")
     source = rewrite_edition_tags(root, path, source, language)
     source = replace_language_markup(
         source, root, relative, code, page_languages, suggestions,
@@ -769,7 +1037,7 @@ def render_fallback(root, path, language, page_languages, messages, suggestions=
     notice = messages.get(("runtime", FALLBACK_NOTICE), FALLBACK_NOTICE)
     translated = ("runtime", FALLBACK_NOTICE) in messages
     notice_lang, notice_dir = (code, language["dir"]) if translated else ("en", "ltr")
-    main = next(node for node in Document(source).nodes if node.tag == "main")
+    main = next(node for node in Document(source).nodes if node.tag == "main" and not node.in_template)
     source = source[:main.open_end] + f'<aside class="container translation-notice" lang="{notice_lang}" dir="{notice_dir}">{escape(notice)}</aside>' + source[main.open_end:]
     return source
 
@@ -793,11 +1061,13 @@ def build_translations(root, destination, finalize=None):
                 raise ValueError(f"Translation would overwrite website/public/{route.as_posix()}")
     catalogs = {language["code"]: checked_catalog(root, language, template)[0] for language in editions}
     units = list(runtime_units(root))
-    runtime_labels, required = {}, {}
-    for path in pages:
-        keys, runtime_labels[path] = page_requirements(root, path, template, units=units)
-        required[path.relative_to(site).as_posix()] = keys
-    page_languages = {relative: {"en"} | {code for code, messages in catalogs.items() if keys <= messages.keys()} for relative, keys in required.items()}
+    authored = {path: inspect_page_translation(root, path, template, units=units) for path in pages}
+    page_languages = {
+        path.relative_to(site).as_posix(): {"en"} | {
+            code for code, messages in catalogs.items() if page.required <= messages.keys()
+        }
+        for path, page in authored.items()
+    }
     suggestions = {"en": (SUGGESTION_OFFER, SUGGESTION_DISMISS)}
     for code, messages in catalogs.items():
         offer, dismiss = (messages.get(("runtime", text)) for text in (SUGGESTION_OFFER, SUGGESTION_DISMISS))
@@ -809,11 +1079,14 @@ def build_translations(root, destination, finalize=None):
         for path in pages:
             relative = path.relative_to(site).as_posix()
             output = staging / relative
-            output.write_text(replace_language_markup(path.read_text(encoding="utf-8"), root, relative, "en", page_languages[relative], suggestions, inventory=inventory), encoding="utf-8")
+            output.write_text(replace_language_markup(authored[path].source, root, relative, "en", page_languages[relative], suggestions, inventory=inventory), encoding="utf-8")
         figure_sources = {}
         for path in figure_paths:
             source = path.read_text(encoding="utf-8")
-            spans = [(key, node.open_end, node.end_start) for key, node in figure_units(source, path.name)]
+            spans = [
+                (key, node.open_end, node.end_start, slots)
+                for key, node, slots in figure_units(source, path.name)
+            ]
             figure_sources[path] = source, spans
         for language in editions:
             messages = catalogs[language["code"]]
@@ -821,8 +1094,8 @@ def build_translations(root, destination, finalize=None):
             figures = set()
             for path, (source, spans) in figure_sources.items():
                 edits = [
-                    (start, end, escape(messages[key], quote=False))
-                    for key, start, end in spans
+                    (start, end, restore_inline(messages[key], slots))
+                    for key, start, end, slots in spans
                     if key in messages
                 ]
                 translated = apply_edits(source, edits)
@@ -830,14 +1103,20 @@ def build_translations(root, destination, finalize=None):
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_text(translated, encoding="utf-8")
                 figures.add(path.relative_to(site).as_posix())
-            for path in pages:
+            for path, page in authored.items():
                 relative = path.relative_to(site).as_posix()
                 output = staging / localized_path(relative, language["code"])
                 output.parent.mkdir(parents=True, exist_ok=True)
                 rendered = (
-                    render_page(root, path, language, messages, available, figures, page_languages[relative], suggestions, runtime_labels=runtime_labels[path], inventory=inventory)
+                    render_page(
+                        root, path, language, messages, available, figures, page_languages[relative], suggestions,
+                        runtime_labels=page.runtime_labels, inventory=inventory, authored=page,
+                    )
                     if relative in available
-                    else render_fallback(root, path, language, page_languages[relative], messages, suggestions, inventory=inventory)
+                    else render_fallback(
+                        root, path, language, page_languages[relative], messages, suggestions,
+                        inventory=inventory, source=page.source,
+                    )
                 )
                 output.write_text(rendered, encoding="utf-8")
             fallback_count = len(pages) - len(available)

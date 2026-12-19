@@ -31,11 +31,17 @@ def escape_markdown_label(text):
 
 class ReadingMarkdown(MarkdownConverter):
     def escape(self, text, parent_tags):
-        if text and "a" in parent_tags:
+        if text and ("a" in parent_tags or "[" in text or "]" in text):
             text = escape_markdown_label(text)
         text = super().escape(text, parent_tags)
         text = escape_entity_prefixes(text)
         return text.replace("<", "&lt;")
+
+    def convert_th(self, el, text, parent_tags):
+        return super().convert_th(el, text.replace("|", r"\|"), parent_tags)
+
+    def convert_td(self, el, text, parent_tags):
+        return super().convert_td(el, text.replace("|", r"\|"), parent_tags)
 
     def convert_pre(self, el, text, parent_tags):
         longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -157,6 +163,16 @@ def index_guide(site, path, soup, main, indexes):
 def prepare_markdown(site):
     """Convert rendered reading pages, keeping code and resolving resource URLs."""
     converter = ReadingMarkdown(heading_style="ATX", bullets="-", escape_underscores=False)
+    excluded_tags = {"script", "style", "nav", "button", "svg"}
+    flow_classes = {"flow-label", "flow-node", "flow-note"}
+
+    def excluded(tag):
+        return (
+            tag.name in excluded_tags
+            or "home-page-nav" in tag.get("class", ())
+            or tag.get("aria-hidden") == "true"
+        )
+
     indexes = {}
     count = 0
     for path, source, metadata in indexable_pages(site, NOTES_FIXTURES):
@@ -167,19 +183,20 @@ def prepare_markdown(site):
         main = soup.find("main")
         if main is None:
             continue
-        for node in main.select('script, style, nav, button, svg, .home-page-nav, [aria-hidden="true"]'):
+        for node in main.find_all(excluded):
             if node.parent is not None:
                 node.decompose()
         sidecar = path.with_suffix(".md")
         if sidecar.exists():
             raise ValueError(f"Generated Markdown would overwrite {sidecar.relative_to(site)}")
         index = index_guide(site, path, soup, main, indexes)
-        for node in main.select("span.flow-label, span.flow-node, span.flow-note"):
-            node.name = "div"
-        for image in main.select("img[alt]"):
-            image["alt"] = escape_markdown_label(image["alt"])
         canonical = page_url(site, path)
-        for node in main.select("[href], [src]"):
+        for node in main.find_all(True):
+            if node.name == "span" and not flow_classes.isdisjoint(node.get("class", ())):
+                node.name = "div"
+            elif node.name == "img" and node.has_attr("alt"):
+                label = escape_entity_prefixes(escape_markdown_label(node["alt"]))
+                node["alt"] = re.sub(r"([*_`])", r"\\\1", label).replace("<", "&lt;")
             for attribute in ("href", "src"):
                 if node.has_attr(attribute):
                     destination = urljoin(canonical, node[attribute]).replace(" ", "%20")
