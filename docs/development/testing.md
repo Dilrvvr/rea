@@ -106,6 +106,10 @@ or running tests. Check the include and exclude patterns for the intended
 project and move the new file to a matching directory.
 
 Use `--dry-run` to inspect the plan without building or running tests.
+
+`npm run check:changed -- --base upstream/main --dry-run` still runs the
+fast checks first, then prints the changed-test plan for the specified base
+without running those tests.
 For `test:focused`, check both `needsBuild` and `artifactTasks`. Source-only
 selections skip the build. Selecting any boundary, acceptance or process-global
 test sets `needsBuild` to `true`, so the runner prepares `artifacts:skills`
@@ -151,6 +155,8 @@ live process-lineage checks remain required.
 
 The Rust compiler defaults to at most two checker threads. For `--noEmit` checks,
 `--maxMemory 3G` also sets a soft memory target; emit builds do not use that target.
+In project build mode (`--build` or `-b`), the launcher keeps the mode flag first
+and supplies the checker-thread default.
 Explicit compiler arguments can override the defaults. These controls do not
 impose a process-family memory limit. Termux's explicit build, Stryker's compiler
 API dependency, and independent fixture compiler oracles keep their existing
