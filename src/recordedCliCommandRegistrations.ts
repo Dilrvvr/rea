@@ -1,8 +1,11 @@
+export interface RecordedCliRootCommand {
+  readonly name: string;
+  readonly positionalArguments?: string | undefined;
+  readonly description?: string | undefined;
+}
+
 export const recordedCliRootCommands = ():
-  | readonly {
-      readonly name: string;
-      readonly description?: string | undefined;
-    }[]
+  | readonly RecordedCliRootCommand[]
   | undefined => undefined;
 
 export const RECORDED_CLI_COMMAND_REGISTRATIONS:
