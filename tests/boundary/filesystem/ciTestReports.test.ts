@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify, stripVTControlCharacters } from "node:util";
-import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 
 import { expect, it } from "vitest";
 import { z } from "zod";
@@ -414,8 +414,11 @@ it("requires portable report validation even when the timing report is missing",
   }
 });
 
-it("uses lighter compression for shard and merged reports only on full runs", async () => {
+it("shares the report ZIP level across source, shard and merged uploads", async () => {
   const jobs = await workflow();
+  const source = jobs["test-source"].steps.find(
+    (step) => step.with?.name === "vitest-report-source",
+  );
   const shard = jobs["test-shard"].steps.find((step) =>
     String(step.with?.name).startsWith("vitest-report-built-"),
   );
@@ -423,13 +426,17 @@ it("uses lighter compression for shard and merged reports only on full runs", as
     (step) => step.with?.name === "test-results",
   );
   const level = z.string().parse(results?.with?.["compression-level"]);
+  expect(source?.with?.["compression-level"]).toBe(level);
   expect(shard?.with?.["compression-level"]).toBe(level);
-  for (const [tier, expected] of [
-    ["fast", 6],
-    ["full", 4],
+  for (const [tier, test_mode, expected] of [
+    ["fast", "selected", 6],
+    ["fast", "full", 5],
+    ["full", "full", 4],
   ] as const) {
     expect(
-      conditionValue(level, { needs: { changes: { outputs: { tier } } } }),
+      conditionValue(level, {
+        needs: { changes: { outputs: { tier, test_mode } } },
+      }),
     ).toBe(expected);
   }
 });
@@ -1181,6 +1188,15 @@ const readPackageScripts = async () =>
       ),
     ).scripts;
 
+it("keeps CI scripts launched by node --run free of npm lifecycle hooks", async () => {
+  const scripts = await readPackageScripts();
+  for (const command of ["lint:comments", "test:ci:merge"]) {
+    expect(scripts[command]).toBeTruthy();
+    expect(scripts[`pre${command}`]).toBeUndefined();
+    expect(scripts[`post${command}`]).toBeUndefined();
+  }
+});
+
 it("runs the dependency checker directly before build and check commands", async () => {
   const scripts = await readPackageScripts();
   expect(scripts["deps:check"]).toBe(
@@ -1545,14 +1561,19 @@ function readGroupedShard(report: string, firstLine: number) {
   const counters = z
     .record(z.string(), z.unknown())
     .parse(JSON.parse(decode(hits)));
-  const packed: unknown = JSON.parse(decode(locations));
+  const raw = decode(locations);
+  const packed: unknown = JSON.parse(raw);
   expect(packed).toEqual([
     ["first.ts", "second.ts"],
     [[[firstLine, 0, 0, 101]], [[9, 0, 0, 101]]],
     [[], []],
     [[], []],
   ]);
-  return { locations, hits, counters };
+  const alternate = zstdCompressSync(raw, {
+    params: { [constants.ZSTD_c_checksumFlag]: 1 },
+  }).toString("base64");
+  expect(alternate).not.toBe(locations);
+  return { locations, hits, counters, alternate };
 }
 
 it("shares coverage locations across file orders and refreshes changed locations", async () => {
@@ -1589,7 +1610,7 @@ it("shares coverage locations across file orders and refreshes changed locations
     const reporter = new Reporter({});
     reporter.onCoverage(map);
     const report = z.string().parse(reporter.coverage);
-    const { locations, hits, counters } = readGroupedShard(
+    const { locations, hits, counters, alternate } = readGroupedShard(
       report,
       map.fileCoverageFor("first.ts").statementMap[0]!.start.line,
     );
@@ -1658,6 +1679,7 @@ it("shares coverage locations across file orders and refreshes changed locations
         ...[15, 16, 17, 18].map(
           (version) => `v${version}:${encodedTables(keyed)}`,
         ),
+        `v19:${alternate}:${hits}`,
       ],
     };
   };
