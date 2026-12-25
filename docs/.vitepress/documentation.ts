@@ -90,6 +90,11 @@ export const documentationSections = [
       ),
       guideAtRoute("DWARF compile units", "/dwarf-units", "guides/native/"),
       guideAtRoute(
+        "Delphi MAP symbols and source lines",
+        "/delphi-map",
+        "guides/native/",
+      ),
+      guideAtRoute(
         "Native toolchain identification",
         "/native-toolchain",
         "guides/native/",
@@ -517,6 +522,11 @@ export const documentationSections = [
       guideAtRoute("Flash SWF files", "/swf-artifacts", "guides/artifacts/"),
       guideAtRoute("Unix ar archives", "/ar-archives", "guides/artifacts/"),
       guideAtRoute(
+        "Java runtime images (jimage)",
+        "/jimage-runtime-images",
+        "guides/artifacts/",
+      ),
+      guideAtRoute(
         "MetaTrader compiled programs (EX4 and EX5)",
         "/mql-programs",
         "guides/artifacts/",
@@ -561,6 +571,11 @@ export const documentationSections = [
       guideAtRoute(
         "Solidity metadata verification",
         "/solidity-metadata",
+        "guides/evm/",
+      ),
+      guideAtRoute(
+        "Solidity ABI payload decoding",
+        "/solidity-abi-payloads",
         "guides/evm/",
       ),
     ],

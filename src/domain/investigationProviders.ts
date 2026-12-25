@@ -70,6 +70,12 @@ export const DWARF_UNITS_PROVIDER = Object.freeze({
   version: "1",
 } as const);
 
+export const DELPHI_MAP_PROVIDER = Object.freeze({
+  id: "rea-delphi-map",
+  name: "REA Delphi MAP parser",
+  version: "1",
+} as const);
+
 export const NATIVE_TOOLCHAIN_PROVIDER = Object.freeze({
   id: "rea-native-toolchain",
   name: "REA native toolchain marker search",
@@ -288,5 +294,11 @@ export const SOLIDITY_SOURCE_MAP_PROVIDER = Object.freeze({
 export const SOLIDITY_METADATA_BINDING_PROVIDER = Object.freeze({
   id: "rea-solidity-metadata",
   name: "REA offline Solidity metadata verifier",
+  version: "1",
+} as const);
+
+export const SOLIDITY_ABI_PAYLOAD_PROVIDER = Object.freeze({
+  id: "rea-solidity-abi-payload",
+  name: "REA offline Solidity ABI payload decoder",
   version: "1",
 } as const);

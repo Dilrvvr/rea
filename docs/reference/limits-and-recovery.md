@@ -284,6 +284,11 @@ The identity pass has a fixed whole-file ceiling: 4 GiB minus one byte for the
 PE readers and `inspect_macho_function_starts` (their file offsets are 32-bit),
 and 512 MiB for hardening and exports. A file above it is a `file-size`
 refusal naming that fixed allowance, which `max_file_bytes` does not raise.
+When the measured file size fits a JavaScript safe integer,
+`details.reported_limits.observed_file_bytes` gives that size separately from
+the read budget. The same field records the file size for `inspect_plist`,
+`inspect_evtx_archive` and `inspect_nettrace` size refusals. A plist that grows
+past its allowance during a read reports the size observed after the read.
 
 Those readers also report `details.limit` for their per-call inventory budgets:
 `inspect_pe_imports` `max_dlls`, `max_functions` and `max_text_bytes` (decoded
@@ -1034,6 +1039,7 @@ values. See [.NET bundles](../dotnet-bundles.md),
 [Node SEA](../node-sea.md), [Godot PCK](../godot-pck.md),
 [Bun standalone](../bun-standalone.md), [Deno compile](../deno-standalone.md),
 [wxapkg](../wxapkg.md), [ar](../guides/artifacts/ar-archives.md),
+[Java runtime images](../guides/artifacts/jimage-runtime-images.md),
 [.NET resource sets](../guides/managed/dotnet-resources.md), [tar](../tar-archives.md),
 [Android sparse images](../guides/firmware/android-sparse-image.md),
 [Android vbmeta](../guides/firmware/android-vbmeta.md),
@@ -1067,7 +1073,7 @@ the source and normalized movie sizes, top-level tag count, binary-data
 occurrence count, and total SymbolClass payload bytes.
 
 `artifact_limits.expanded_bytes` selects aggregate plaintext work for ZIP, Bun,
-SEA, PCK, ISO 9660, Deno, wxapkg, tar, macOS flat `.pkg` (including
+SEA, PCK, ISO 9660, Deno, wxapkg, Java runtime images, tar, macOS flat `.pkg` (including
 `Scripts`/`Payload` cpio archive decoding and scaled cpio member and path-byte
 allowances, plus `Distribution`/`PackageInfo` metadata decoding and scaled
 metadata record and XML-node allowances), Android sparse image and Android DTBO
@@ -1144,6 +1150,14 @@ partial and names that count, the unexamined remainder, and recovery through
 `inspect_analysis_settings` includes this setting for `identify_flutter_build`,
 `inspect_dart_aot`, `inspect_playwright_trace`, `inspect_web_network_capture`,
 and `inspect_android_jni_bindings`.
+
+Flutter APK, Playwright trace and PyTorch checkpoint inspection derive a
+fixed ZIP expansion allowance from the archive size. When declared member
+sizes exceed it, `details.reported_limits.max_expanded_bytes` gives the
+allowance. A complete count gives `required_expanded_bytes`. If the reader
+stopped before the last entry, `expanded_bytes_lower_bound` gives the
+minimum seen so far. Raising the member count does not change this allowance.
+A ZIP decoder window refusal names its own ceiling and recovery.
 
 For `artifact_limits.expanded_bytes`, Godot PCK reports the total of all
 validated plaintext member declarations, including repeated ranges. ZIP

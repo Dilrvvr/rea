@@ -9,6 +9,7 @@ import type { DevicetreeService } from "../application/binaryDiagnostics/Devicet
 import type { EspNvsService } from "../application/binaryDiagnostics/EspNvsService.js";
 import type { FirmwareMmioService } from "../application/binaryDiagnostics/FirmwareMmioService.js";
 import type { FirmwareVectorTableService } from "../application/binaryDiagnostics/FirmwareVectorTableService.js";
+import type { DelphiMapService } from "../application/binaryDiagnostics/DelphiMapService.js";
 import type { DwarfUnitsService } from "../application/binaryDiagnostics/DwarfUnitsService.js";
 import type { NativeToolchainService } from "../application/binaryDiagnostics/NativeToolchainService.js";
 import type { ElfDebugLinkService } from "../application/binaryDiagnostics/ElfDebugLinkService.js";
@@ -35,6 +36,7 @@ import type { WindowsShortcutService } from "../application/binaryDiagnostics/Wi
 import type { DebPackageService } from "../application/deb/DebPackageService.js";
 import type { BeamService } from "../application/erlang/BeamService.js";
 import type { EvmInterfaceService } from "../application/evm/EvmInterfaceService.js";
+import type { SolidityAbiPayloadService } from "../application/evm/SolidityAbiPayloadService.js";
 import type { SolidityMetadataBindingService } from "../application/evm/SolidityMetadataBindingService.js";
 import type { SoliditySourceMapService } from "../application/evm/SoliditySourceMapService.js";
 import type { GoBinaryService } from "../application/go/GoBinaryService.js";
@@ -248,6 +250,12 @@ export const OFFLINE_INSPECTION_TOOL_BINDINGS = {
       run: (input, options) => service.inspect(input, options),
     },
   })) satisfies Bind<SolidityMetadataBindingService>,
+  solidityAbiPayload: ((service) => ({
+    decode_solidity_abi_payload: {
+      admission: "application",
+      run: (input, options) => service.inspect(input, options),
+    },
+  })) satisfies Bind<SolidityAbiPayloadService>,
   evmInterface: ((service) => ({
     inspect_evm_interface: applicationSummary(service),
   })) satisfies Bind<EvmInterfaceService>,
@@ -323,7 +331,10 @@ export const OFFLINE_INSPECTION_TOOL_BINDINGS = {
             options,
             retention.evidenceById,
           ),
-          { sourceOwner: "caller" },
+          {
+            sourceOwner: "caller",
+            evidenceForAnalysis: retention.evidenceById,
+          },
         );
         return result.ok ? ok(result.value.evidence) : result;
       },
@@ -351,6 +362,12 @@ export const OFFLINE_INSPECTION_TOOL_BINDINGS = {
       run: (input, options) => service.inspect(input, options),
     },
   })) satisfies Bind<DwarfUnitsService>,
+  delphiMap: ((service) => ({
+    inspect_delphi_map: {
+      admission: "application",
+      run: (input, options) => service.inspect(input, options),
+    },
+  })) satisfies Bind<DelphiMapService>,
   nativeToolchain: ((service) => ({
     identify_native_toolchain: {
       admission: "application",
