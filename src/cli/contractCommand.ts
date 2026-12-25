@@ -6,7 +6,6 @@ import {
   type CliOutcome,
   cliOutcomeFromResult,
   logCliOutcome,
-  projectedCliOutcome,
 } from "../cliLogging.js";
 import type { AnalysisError } from "../domain/analysisErrorBase.js";
 import { AnalysisInputError } from "../domain/analysisErrorCore.js";
@@ -48,7 +47,6 @@ import {
   registerCliCommand,
 } from "./commandRegistry.js";
 import type { CliInstance } from "./types.js";
-import { isRecord } from "../kernel/isRecord.js";
 import { optionFlagName } from "./optionFields.js";
 
 export interface ContractCommandContext<
@@ -111,11 +109,10 @@ export const callerTargetPath = ({
 };
 
 export const projectCliResult = (
-  result: unknown,
+  outcome: CliOutcome,
   binding: Parameters<typeof projectCliInputFields>[1],
   outputSchema?: z.ZodType,
 ): CliOutcome => {
-  const outcome = projectedCliOutcome(result);
   if (outputSchema !== undefined && Object.keys(binding.flags).length > 0)
     recordCliResultControls(() =>
       cliResultControlsIn(
@@ -234,7 +231,6 @@ export const commandOptions = (
 
 export const registerContractCommand = <
   Contract extends ProjectedContract,
-  Value,
   CliOptions extends CliOptionShape = Record<never, z.ZodType>,
   Checks extends {
     readonly [Key in ContractField<Contract>]?: CliJsonInputCheck;
@@ -253,7 +249,7 @@ export const registerContractCommand = <
       z.output<Contract["inputSchema"]>,
       CliCheckedJsonInputs<Checks>
     >,
-  ) => Promise<Value>,
+  ) => Promise<CliOutcome>,
 ): void => {
   const description = describeContractCommand(contract, projection);
   const chosen = describeOperationChoices(description, projection);
@@ -423,20 +419,21 @@ export const readJsonInputs = async (
     if (!parsed.ok)
       return {
         ok: false,
-        error: keepsOwnFailure(parsed.error)
-          ? parsed.error
-          : projectAnalysisError(
-              new AnalysisInputError(description.contract.name, undefined, [
-                {
-                  path: [key],
-                  reason: "invalid_format",
-                  expected: "JSON",
-                  ...(runtimeJson === undefined
-                    ? {}
-                    : { message: runtimeJson }),
-                },
-              ]),
-            ),
+        error:
+          parsed.kind !== "invalid-inline"
+            ? parsed.error
+            : projectAnalysisError(
+                new AnalysisInputError(description.contract.name, undefined, [
+                  {
+                    path: [key],
+                    reason: "invalid_format",
+                    expected: "JSON",
+                    ...(runtimeJson === undefined
+                      ? {}
+                      : { message: runtimeJson }),
+                  },
+                ]),
+              ),
       };
     decoded[key] = parsed.value;
     if (checkJsonInput === undefined) continue;
@@ -453,8 +450,3 @@ export const readJsonInputs = async (
   }
   return { ok: true, value: decoded, checked };
 };
-
-const keepsOwnFailure = (error: JsonValue): boolean =>
-  isRecord(error) &&
-  ("input_path" in error ||
-    (error as { readonly code?: unknown }).code === "cancelled");
