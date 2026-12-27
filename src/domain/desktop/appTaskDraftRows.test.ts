@@ -18,6 +18,59 @@ const database = (tables: JsonValue, tables_truncated = false) => ({
 const draft = (before: JsonValue, after: JsonValue) =>
   draftOf({ [FILE]: statePath("document", "sqlite", before, after) })[0];
 
+describe("clearing a SQLite table", () => {
+  it.each([1, 24])(
+    "requires the empty table after clearing %i rows",
+    (count) => {
+      const name = "saved/notes~1";
+      const sibling = table("kept", true);
+      const notes = (rows: JsonValue[][]) =>
+        database({
+          [name]: {
+            ...table(""),
+            rows,
+            primary_key: count === 1 ? ["id"] : [],
+          },
+          sibling,
+        });
+      const before = notes(
+        Array.from({ length: count }, (_, id) => [id, "old"]),
+      );
+      const after = notes([]);
+      const checks = draft(before, after)?.suggested ?? [];
+      const passes = (view: JsonValue) =>
+        passing(FILE, view, checks, "sqlite").every(Boolean);
+      expect(passes(after)).toBe(true);
+      expect(passes(before)).toBe(false);
+      expect.soft(passes(database({ sibling }))).toBe(false);
+      expect.soft(passes(notes([[99, "unrelated"]]))).toBe(false);
+      expect(passes(database({ [name]: table("partial", true) }))).toBe(false);
+      expect(checks).toHaveLength(2);
+    },
+  );
+
+  it("never sends just one half of a clear when one suggestion slot remains", () => {
+    const state = (saved: boolean) =>
+      database({
+        first: {
+          ...table(""),
+          rows: Array.from({ length: 9 }, (_, id) => [
+            id,
+            saved ? "new" : "old",
+          ]),
+        },
+        notes: { ...table(""), rows: saved ? [] : [[1, "old"]] },
+        last: table(saved ? "changed" : "old"),
+      });
+    const checks = draft(state(false), state(true))?.suggested;
+    expect(checks).toHaveLength(10);
+    expect(checks?.at(-1)).toMatchObject({
+      kind: "row_present",
+      table: "last",
+    });
+  });
+});
+
 describe("SQLite draft row boundaries", () => {
   it.each([
     database({ notes: table("kept", true) }),
@@ -241,6 +294,139 @@ it("compares wide reordered rows with a newly added field", () => {
       where: { id: 1, extra: "new" },
     },
   ]);
+});
+
+describe("SQLite rebuilds that reorder composite keys", () => {
+  const notes = (key: string[], rows: JsonValue[][]) =>
+    database({
+      notes: {
+        columns: ["parent", "item", "body"],
+        primary_key: key,
+        rows,
+        truncated: false,
+      },
+    });
+  const rows = [
+    [1, 2, "alpha"],
+    [2, 1, "beta"],
+  ];
+  const seed = notes(["parent", "item"], rows);
+  const reversed = ["item", "parent"];
+
+  it("does not turn a new key order into row edits", () => {
+    expect(draft(seed, notes(reversed, rows))).toBeUndefined();
+  });
+
+  it("checks the edited body even if it now equals the other row's body", () => {
+    const end = notes(reversed, [
+      [1, 2, "beta"],
+      [2, 1, "beta"],
+    ]);
+    const file = draft(seed, end);
+    const checks = file?.suggested ?? [];
+    expect(passing(FILE, seed, checks, "sqlite")).toContain(false);
+    expect(file?.change).toMatchObject({
+      changed: ["notes:[2,1]"],
+      added: [],
+      removed: [],
+    });
+    expect(checks).toEqual([
+      {
+        kind: "row_present",
+        file: FILE,
+        table: "notes",
+        where: { parent: 1, item: 2, body: "beta" },
+      },
+    ]);
+    expect(passing(FILE, end, checks, "sqlite")).toEqual([true]);
+  });
+
+  it("reports removed keys in the same order as added keys", () => {
+    const end = notes(reversed, [
+      [1, 2, "alpha"],
+      [3, 4, "gamma"],
+    ]);
+    expect(draft(seed, end)?.change).toMatchObject({
+      added: ["notes:[4,3]"],
+      removed: ["notes:[1,2]"],
+      changed: [],
+    });
+  });
+});
+
+describe("new SQLite links", () => {
+  const playlists = (...rows: number[][]) =>
+    database({
+      tracks: {
+        columns: ["playlist", "track"],
+        primary_key: ["playlist", "track"],
+        rows: [[1, 10], [2, 20], ...rows],
+        truncated: false,
+      },
+    });
+
+  it("distinguishes a new link from another link of the same size", () => {
+    const before = playlists();
+    const after = playlists([1, 20]);
+    const checks = draft(before, after)?.suggested ?? [];
+    expect(passing(FILE, playlists([2, 10]), checks, "sqlite")).toContain(
+      false,
+    );
+    expect(passing(FILE, before, checks, "sqlite")).toEqual([false, false]);
+    expect(passing(FILE, after, checks, "sqlite")).toEqual([true, true]);
+    expect(checks[0]).toEqual({
+      kind: "row_present",
+      file: FILE,
+      table: "tracks",
+      where: { playlist: 1, track: 20 },
+    });
+  });
+
+  it("counts shared content when a replacement and an insert reuse it", () => {
+    const notes = (...rows: JsonValue[][]) =>
+      database({
+        notes: {
+          columns: ["parent", "id", "body"],
+          primary_key: ["parent", "id"],
+          rows,
+          truncated: false,
+        },
+      });
+    const kept = [2, 20, "beta"];
+    const before = notes([1, 10, "alpha"], kept);
+    const replay = (id: number, body: string, parent = 2) =>
+      notes([1, id, body], kept, [parent, 40, "alpha"]);
+    const checks = draft(before, replay(30, "alpha"))?.suggested ?? [];
+    const accepts = (view: JsonValue) =>
+      passing(FILE, view, checks, "sqlite").every(Boolean);
+    expect(accepts(replay(50, "alpha"))).toBe(true);
+    expect(accepts(replay(50, "wrong"))).toBe(false);
+    expect(accepts(replay(50, "alpha", 1))).toBe(false);
+    expect(checks).toContainEqual({
+      kind: "row_count",
+      file: FILE,
+      table: "notes",
+      where: { body: "alpha" },
+      equals: 2,
+    });
+  });
+
+  it("accepts a regenerated part while counting only the selected playlist", () => {
+    const checks = draft(playlists(), playlists([1, 30]))?.suggested ?? [];
+    expect(passing(FILE, playlists([1, 40]), checks, "sqlite")).toEqual([
+      true,
+      true,
+    ]);
+    expect(passing(FILE, playlists([2, 40]), checks, "sqlite")).toEqual([
+      false,
+      true,
+    ]);
+    expect(checks[0]).toMatchObject({
+      kind: "row_count",
+      where: { playlist: 1 },
+      equals: 2,
+    });
+  });
 });
 
 describe("new rows with generated keys", () => {

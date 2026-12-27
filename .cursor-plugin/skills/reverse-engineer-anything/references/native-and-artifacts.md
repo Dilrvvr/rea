@@ -502,11 +502,12 @@ not verified. Missing optional fields stay null. See
 
 ## Erlang BEAM files
 
-Use `inspect_erlang_beam` for an explicit local `FOR1`/`BEAM` file when the
+Use `inspect_erlang_beam` for an explicit local `FOR1`/`BEAM` file, plain or
+gzip-compressed, when the
 question concerns IFF chunks, atom names, exports, imports, lambdas, or the
 Code header. No `open_binary`, Erlang installation, or bytecode execution is
 required. The CLI equivalent is `inspect-erlang-beam PATH`. Preserve artifact
-SHA-256, chunk file ranges, 1-based atom indices, and original atom spellings.
+SHA-256, chunk byte ranges, 1-based atom indices, and original atom spellings.
 Missing optional tables stay null. For a few facts, use `detail: "summary"` with
 a `beam` view selecting a collection, exact names/indices and fields; read later
 pages from `parent_evidence_id` or the complete Evidence bundle. Same-name
@@ -1069,8 +1070,10 @@ For an IPA or a macOS `.app`, ZIP, or DMG, pass the inventory Evidence to
 bundles by path convention: app extensions, XPC services, frameworks, login
 items, system and driver extensions, and plug-ins. It also lists privileged
 helpers, launchd plists, symlinks, and each bundle's `info_plist_path` and
-executable candidates. Roles are path conventions, not parsed plists; read the
-listed plists with `inspect_plist`.
+executable candidates. Roles are path conventions. When the question is what a
+macOS app runs in the background or who may talk to its helpers, also pass
+`artifact_path` and read `relationships`. Read other plist values with
+`inspect_plist`.
 
 After `open_binary` on a `.app` or Mach-O, use `trace_dylib_resolution` to see
 which file each `@rpath`, `@loader_path` and `@executable_path` load reaches for
@@ -1279,6 +1282,7 @@ command. It explains supported inputs, recoverable fields, and coverage limits.
 - [Linux romfs images](https://github.com/morluto/rea/blob/main/docs/guides/firmware/romfs-images.md)
 - [ext4 images](https://github.com/morluto/rea/blob/main/docs/guides/firmware/ext4-images.md)
 - [EROFS images](https://github.com/morluto/rea/blob/main/docs/guides/firmware/erofs-images.md)
+- [Qt resources](https://github.com/morluto/rea/blob/main/docs/guides/native/qt-resources.md): `inspect_artifact` on a Qt program or library lists its embedded QML and other files
 
 ### Executable formats
 

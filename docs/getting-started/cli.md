@@ -765,6 +765,12 @@ counts revisions, not distinct Unknown IDs. It does not retain records in a
 separate or background MCP server process. To retain records across calls in an
 active MCP session, use the MCP tool `import_evidence_bundle` in that session.
 
+Run `rea evidence-import /absolute/path/to/analysis.json --snapshot` to validate
+an analysis snapshot and count its historical records. To retain that history,
+call `import_evidence_bundle` with the same `path` and `snapshot: true` in an MCP
+session. Both commands validate the whole snapshot. You can recover its history
+without the target file or original provider.
+
 For CLI imports, pass the file written by `--evidence_output`. Redirecting
 the command's JSON to a file saves a different document. For example,
 use a small build directory and a fresh bundle path.
@@ -1274,7 +1280,8 @@ shape; a final variadic argument continues to accept multiple values.
 backing up client settings or starting registration. Its `--agent` and
 `--command`/`-c` options accept spaced and equals forms. Values must be nonempty.
 If another flag follows a spaced option, registration stops and reports the
-missing value.
+missing value. Keep each option next to its value, even when using global
+flags. For example, use `rea mcp add --agent amp --no-timings --json`.
 
 For the registration schema, run `rea mcp add --schema --format json`.
 Registration reports and schemas are complete documents. Use `--format json`,
@@ -1417,7 +1424,9 @@ Both layouts keep the original row order and values.
 
 Markdown refuses selected NUL characters and unpaired UTF-16 surrogates because
 renderers or UTF-8 output would substitute them. TOON refuses selected unpaired
-surrogates for the same UTF-8 reason. Use JSON or YAML to retain those values.
+surrogates for the same UTF-8 reason. These checks also apply to `--token-count`
+after `--filter-output` selects the fields to count. Use JSON or YAML to retain
+those values.
 An authored replacement character and valid supplementary characters are not
 treated as malformed.
 
@@ -1445,6 +1454,14 @@ establish complete coverage. When exporting
 `guidance` matches, check `pagination.has_more` and pass
 `pagination.next_cursor` to `--cursor` with the same query to continue.
 `pagination.total_matches` counts matches across all pages.
+For paged `inspect-evidence-bundle` summary `records`, repeat the same request
+with `offset` set to `pagination.next_offset` until that field is `null`.
+`pagination.matching_records` counts records matching the filters across all pages.
+For `inspect-macho-function-starts`, the `pagination` fields `returned`, `total`
+and `next_offset` refer to the selected table, either `normalized_result.starts`
+or `normalized_result.data_in_code_entries`. Check `kind` to see which tables
+the command requested. With a positive limit, pass the selected table's
+`next_offset` to `--offset` until it is `null`. A zero limit returns counts only.
 The following line is the header.
 CSV records use CRLF line endings; TSV records use LF. Cells containing the
 delimiter, quotes, or line breaks are quoted and embedded quotes are doubled.

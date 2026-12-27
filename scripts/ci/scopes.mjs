@@ -80,6 +80,13 @@ const CHROME_VERIFICATION_ACTIONS = [
   HOST_APT_PACKAGES_ACTION,
 ];
 
+const CHROME_CDP_INPUTS = [
+  "src/browser/CdpBrowserProvider.ts",
+  "src/browser/CdpConnection.ts",
+  "src/browser/CdpProviderOperations.ts",
+  "src/domain/browserObservation.ts",
+];
+
 const BROWSER_OBSERVATION_INPUTS = [
   "src/application/BrowserObservationService.ts",
   "src/cli/browserCommands.ts",
@@ -116,9 +123,19 @@ const CLI_LAUNCHER_INPUTS = [
   "scripts/lib/runtime-admission.d.mts",
 ];
 
+const VERIFIER_SOURCE_LOADER = "scripts/lib/verifier-source-loader.mjs";
 const MCP_VERIFIER_RESULTS = "scripts/lib/mcp-verifier-results.mjs";
 const OWNED_MCP_STDIO = "scripts/lib/owned-mcp-stdio.mjs";
 const VERIFIER_RUN = "scripts/lib/verifier-run.mjs";
+const VERIFIER_FIXTURE = "scripts/lib/verifier-fixture.mjs";
+const VERIFIER_CLEANUP = "scripts/lib/verifier-cleanup.mjs";
+const VERIFIER_FIXTURE_LIFECYCLE_INPUTS = [VERIFIER_FIXTURE, VERIFIER_CLEANUP];
+const VERIFIER_FILE_SHA256 = "scripts/lib/verifier-file-sha256.mjs";
+const VERIFIER_COMMAND_OWNER = "scripts/lib/verifier-command-owner.mts";
+const VERIFIER_COMMAND_INPUTS = [
+  "scripts/lib/verify-commands.mjs",
+  VERIFIER_COMMAND_OWNER,
+];
 
 const PATH_SCOPES = {
   python: [
@@ -128,8 +145,12 @@ const PATH_SCOPES = {
     "scripts/run-python-tests.py",
   ],
   packet_capture: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+    VERIFIER_FILE_SHA256,
     MCP_VERIFIER_RESULTS,
     OWNED_MCP_STDIO,
     UBUNTU_ARCHIVE_ACTION,
@@ -162,8 +183,11 @@ const PATH_SCOPES = {
     ".github/workflows/real-packet-capture.yml",
   ],
   signal_recording: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
     MCP_VERIFIER_RESULTS,
     OWNED_MCP_STDIO,
     "tests/boundary/signals/**",
@@ -184,6 +208,7 @@ const PATH_SCOPES = {
     HOST_APT_PACKAGES_ACTION,
   ],
   readiness: [
+    ...VERIFIER_COMMAND_INPUTS,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
     "tests/conformance/readiness/**",
@@ -257,6 +282,8 @@ const PATH_SCOPES = {
     "scripts/lib/reverse-tools-mutation-targets.mjs",
   ],
   apple: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     MCP_VERIFIER_RESULTS,
     OWNED_MCP_STDIO,
@@ -390,6 +417,7 @@ const PATH_SCOPES = {
     "tests/boundary/mcp/sessionMcp.test.ts",
   ],
   package: [
+    ...VERIFIER_COMMAND_INPUTS,
     MCP_VERIFIER_RESULTS,
     "src/application/DoctorDiagnostics.ts",
     "src/ghidra/GhidraNativePlatform.ts",
@@ -433,7 +461,7 @@ const PATH_SCOPES = {
     "src/domain/dosMz*.ts",
     "src/domain/peCoffHeader*.ts",
     "src/domain/result.ts",
-    "scripts/lib/verifier-source-loader.mjs",
+    VERIFIER_SOURCE_LOADER,
     "tests/boundary/process/windowsNativeArtifactVerifier.test.ts",
     "scripts/lib/windows-native-inspection-workspace.*",
     "tests/boundary/process/windowsNativeInspectionWorkspace.test.ts",
@@ -468,7 +496,7 @@ const PATH_SCOPES = {
     PACKAGE_COMMAND_VERIFIER_INPUTS,
     "scripts/lib/verify-package-listing.mjs",
     "scripts/lib/verifier-cleanup.mjs",
-    "scripts/lib/verifier-fixture.mjs",
+    VERIFIER_FIXTURE,
     VERIFIER_RUN,
     "scripts/verify-packed-bridge.*",
     "scripts/verify-windows-*.mjs",
@@ -599,6 +627,7 @@ const PATH_SCOPES = {
     "src/contracts/sqlite/**",
     "src/application/sqlite/**",
     "src/ports/sqlite/**",
+    "src/composition/capabilityServices.ts",
     "src/composition/sqlite.ts",
     "src/cli/sqliteCommands.ts",
     "src/application/DirectAnalysisStatus*.ts",
@@ -643,6 +672,9 @@ const PATH_SCOPES = {
     ".github/workflows/sqlite-runtime.yml",
   ],
   browser: [
+    ...CLI_LAUNCHER_INPUTS,
+    VERIFIER_CLEANUP,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
@@ -652,6 +684,7 @@ const PATH_SCOPES = {
     ...CHROME_VERIFICATION_ACTIONS,
     BROWSER_FIXTURE_STARTUP,
     "scripts/verify-real-browser.mjs",
+    VERIFIER_SOURCE_LOADER,
     "scripts/verify-browser-network.mjs",
     "scripts/verify-browser-request.mjs",
     "scripts/verify-screenshot-regions.mjs",
@@ -659,6 +692,7 @@ const PATH_SCOPES = {
     "scripts/verify-browser-modules.mjs",
     "scripts/verify-browser-dom-destinations.mjs",
     "scripts/lib/browser-*.mjs",
+    "scripts/lib/verifier-http-server.mjs",
     "scripts/fixtures/browser-network-site.mjs",
     "scripts/fixtures/browser-request-site.mjs",
     "scripts/fixtures/visual-coding-page.html",
@@ -703,6 +737,9 @@ const PATH_SCOPES = {
     "src/contracts/toolEffects.ts",
   ],
   binary_layout: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
@@ -742,6 +779,9 @@ const PATH_SCOPES = {
     "scripts/fixtures/binary-layout*",
   ],
   evm: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
@@ -787,6 +827,8 @@ const PATH_SCOPES = {
     "third_party/evmole/**",
   ],
   apk_signature: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
@@ -815,9 +857,13 @@ const PATH_SCOPES = {
     COMPLETE_EVIDENCE_VERIFIER,
     MCP_VERIFIER_RESULTS,
     OWNED_MCP_STDIO,
+    VERIFIER_SOURCE_LOADER,
     ".github/workflows/real-javascript-recovery.yml",
     "src/javascript/recovery/**",
     "src/domain/javascript/**",
+    "src/application/javascript/JavaScriptApplicationService.ts",
+    "src/application/javascript/JavaScriptArtifactAnalysis.ts",
+    "src/application/javascript/JavaScriptArtifactReconstruction.ts",
     "src/application/javascript/JavaScriptRecovery*.ts",
     "src/ports/javascript/JavaScriptRecovery*.ts",
     "src/composition/javascriptRecovery.ts",
@@ -875,8 +921,11 @@ const PATH_SCOPES = {
     "third_party/pwndbg/**",
   ],
   web_network: [
+    ...CLI_LAUNCHER_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+    VERIFIER_FILE_SHA256,
     MCP_VERIFIER_RESULTS,
     OWNED_MCP_STDIO,
     ".github/workflows/real-web-network-captures.yml",
@@ -913,23 +962,36 @@ const PATH_SCOPES = {
     "scripts/fixtures/generate-mitmproxy-capture.py",
   ],
   web_runtime: [
+    ...CLI_LAUNCHER_INPUTS,
+    VERIFIER_CLEANUP,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
+    "src/browser/CdpCapture*.ts",
+    "src/browser/assets/**",
+    "src/domain/webScriptExport*.ts",
+    ...VERIFIER_COMMAND_INPUTS,
+    OWNED_MCP_STDIO,
+    "scripts/lib/browser-worker-e2e.mjs",
+    "scripts/fixtures/browser-worker-site.mjs",
+    "src/browser/CdpWorkerCapture.ts",
+    "src/browser/CdpPageCapture.ts",
+    "src/domain/browserObservationSchemas.ts",
+    "src/domain/browserObservation.ts",
     ".github/workflows/real-web-runtime.yml",
     ...CHROME_VERIFICATION_ACTIONS,
     BROWSER_FIXTURE_STARTUP,
     "scripts/verify-browser-runtime.mjs",
+    VERIFIER_SOURCE_LOADER,
     "scripts/lib/browser-verifier-mcp.mjs",
     "scripts/lib/browser-runtime-*.mjs",
     "src/process/ProviderProcess.ts",
     "src/process/ProcessOwnership*.ts",
     "scripts/fixtures/browser-runtime-site.mjs",
+    ...CHROME_CDP_INPUTS,
     "src/browser/execution/**",
-    "src/browser/CdpConnection.ts",
     "src/browser/CdpEndpoint.ts",
     "src/browser/CdpTarget*.ts",
-    "src/browser/CdpCaptureValues.ts",
     "src/browser/CdpAuthorized*.ts",
     "src/domain/webRuntime.ts",
     "src/domain/webExecution.ts",
@@ -950,6 +1012,8 @@ const PATH_SCOPES = {
     "src/cli.ts",
   ],
   web_source_map: [
+    ...CLI_LAUNCHER_INPUTS,
+    VERIFIER_CLEANUP,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
@@ -958,14 +1022,20 @@ const PATH_SCOPES = {
     ...CHROME_VERIFICATION_ACTIONS,
     BROWSER_FIXTURE_STARTUP,
     "scripts/verify-browser-source-maps.mjs",
+    VERIFIER_SOURCE_LOADER,
     "scripts/lib/browser-verifier-mcp.mjs",
     "scripts/lib/browser-source-map-e2e.mjs",
+    VERIFIER_COMMAND_OWNER,
     "scripts/lib/browser-nested-source-map-e2e.mjs",
     "scripts/lib/browser-runtime-fixture-lifecycle.mjs",
     "scripts/fixtures/browser-source-map-site.mjs",
     "scripts/fixtures/web-source-map-toolchain/**",
     "src/javascript/sourceMaps/**",
+    ...CHROME_CDP_INPUTS,
     "src/browser/assets/**",
+    "src/domain/decodedSourceMap.ts",
+    "src/domain/sourceMapEnvelope.ts",
+    "src/domain/sourceMapFormat.ts",
     "src/domain/sourceMapLimits.ts",
     "src/domain/webSource*.ts",
     "src/domain/webScript*.ts",
@@ -984,11 +1054,12 @@ const PATH_SCOPES = {
     "src/resources/readStableArtifact.ts",
   ],
   agentenv: [
+    ...CLI_LAUNCHER_INPUTS,
     VERIFIER_RUN,
     ".github/workflows/real-agentenv.yml",
     PROVIDER_VERIFICATION_PREPARE_ACTION,
     "scripts/verify-agentenv-environment.mjs",
-    "scripts/lib/verifier-fixture.mjs",
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
     "scripts/lib/verifier-source-loader.mjs",
     PACKAGE_COMMAND_VERIFIER_INPUTS,
     "src/{application,server}/environment/**",
@@ -1001,6 +1072,7 @@ const PATH_SCOPES = {
     "src/{cli,contracts/cliCommandNames,cli/environmentCommands}.ts",
     "src/config/{environmentName,mcpHttpEndpoint}.ts",
     "src/domain/environment/**",
+    "src/domain/portableBundleName.ts",
     ...RECORDED_HTTP_INPUTS,
     "src/domain/analysisView/{environmentManifest*,EnvironmentManifest*,environmentState*,EnvironmentState*,analysisViewDataAdmission}.ts",
     "src/process/{OwnedCommand,ProviderProcess,PrivateRuntimeRoot}.ts",
@@ -1015,6 +1087,9 @@ const PATH_SCOPES = {
     ".github/workflows/nativeaot-fixtures.yml",
   ],
   ghidra_bridge: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     MCP_VERIFIER_RESULTS,
@@ -1043,6 +1118,8 @@ const PATH_SCOPES = {
     ".github/workflows/ghidra-bridge-sources.yml",
   ],
   go_binary: [
+    ...CLI_LAUNCHER_INPUTS,
+    ...VERIFIER_COMMAND_INPUTS,
     COMPLETE_EVIDENCE_VERIFIER,
     VERIFIER_RUN,
     ".github/workflows/real-go-binary.yml",
@@ -1142,14 +1219,24 @@ export const CI_LANES = {
     },
     selectedTests: ["build", "test-shard", "test"],
   },
-  runtime: sameJobs([OWNED_MCP_STDIO], ["windows-native-build", "package-e2e"]),
+  runtime: sameJobs(
+    [OWNED_MCP_STDIO, ...VERIFIER_COMMAND_INPUTS],
+    ["windows-native-build", "package-e2e"],
+  ),
   package: sameJobs(PATH_SCOPES.package, ["windows-curated"], {
     testInputs: true,
     earlyInputs: WINDOWS_PROCESS_INPUTS,
   }),
   apple: sameJobs(PATH_SCOPES.apple, ["apple-artifacts"], {
     testInputs: true,
-    earlyInputs: [...DARWIN_PROCESS_INPUTS, ...ARTIFACT_VERIFIER_INPUTS],
+    earlyInputs: [
+      ...DARWIN_PROCESS_INPUTS,
+      ...ARTIFACT_VERIFIER_INPUTS,
+      ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+      VERIFIER_FILE_SHA256,
+      "scripts/lib/verifier-artifact-scope.mjs",
+      "scripts/fixtures/apple/macos-bundle.mjs",
+    ],
   }),
   readiness: sameJobs(PATH_SCOPES.readiness, ["reconstruction-readiness"]),
   docs: sameJobs([], ["docs"]),
@@ -1192,10 +1279,14 @@ export const CI_LANES = {
   apk_signature: sameJobs(PATH_SCOPES.apk_signature, ["apk_signature"], {
     earlyInputs: [CANONICAL_OUTPUT_SCHEMA],
   }),
-  javascript_recovery: sameJobs(PATH_SCOPES.javascript_recovery, [
-    "javascript_recovery",
-  ]),
-  recorded_crash: sameJobs(PATH_SCOPES.recorded_crash, ["recorded_crash"]),
+  javascript_recovery: sameJobs(
+    PATH_SCOPES.javascript_recovery,
+    ["javascript_recovery"],
+    { earlyInputs: VERIFIER_FIXTURE_LIFECYCLE_INPUTS },
+  ),
+  recorded_crash: sameJobs(PATH_SCOPES.recorded_crash, ["recorded_crash"], {
+    earlyInputs: VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
+  }),
   web_network: sameJobs(PATH_SCOPES.web_network, ["web_network"]),
   web_runtime: sameJobs(PATH_SCOPES.web_runtime, ["web_runtime"]),
   web_source_map: sameJobs(PATH_SCOPES.web_source_map, ["web_source_map"]),
@@ -1214,8 +1305,7 @@ export const CI_LANES = {
     earlyInputs: [
       ...ARTIFACT_VERIFIER_INPUTS,
       "src/resources/AnalysisCleanupLease.ts",
-      "scripts/lib/verifier-cleanup.mjs",
-      "scripts/lib/verifier-fixture.mjs",
+      ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
     ],
   }),
   rizin_provider: sameJobs(PATH_SCOPES.rizin_provider, ["rizin_provider"], {
@@ -1227,10 +1317,7 @@ export const CI_LANES = {
     ["android_metadata"],
     {
       testInputs: true,
-      earlyInputs: [
-        "scripts/lib/fixture-download.mjs",
-        "scripts/lib/verifier-file-sha256.mjs",
-      ],
+      earlyInputs: ["scripts/lib/fixture-download.mjs", VERIFIER_FILE_SHA256],
     },
   ),
   android_cli_mcp: sameJobs(PATH_SCOPES.android_cli_mcp, ["android_metadata"], {
@@ -1243,8 +1330,7 @@ export const CI_LANES = {
       VERIFIER_MCP_OWNER,
       "src/server/serviceToolBindings.ts",
       "scripts/lib/mcp-verification-environment.mjs",
-      "scripts/lib/verifier-cleanup.mjs",
-      "scripts/lib/verifier-fixture.mjs",
+      ...VERIFIER_FIXTURE_LIFECYCLE_INPUTS,
       "scripts/lib/verifier-source-loader.mjs",
       "scripts/lib/verify-commands.mjs",
       "scripts/lib/verifier-command-owner.mts",
@@ -1254,7 +1340,7 @@ export const CI_LANES = {
   website: sameJobs(PATH_SCOPES.website, ["website"], {
     earlyInputs: [
       ".agents/skills/reverse-engineer-anything/**",
-      "scripts/lib/verifier-source-loader.mjs",
+      VERIFIER_SOURCE_LOADER,
       "src/domain/skillManifest.ts",
       "src/domain/safeNonNegativeInteger.ts",
       "src/domain/result.ts",
