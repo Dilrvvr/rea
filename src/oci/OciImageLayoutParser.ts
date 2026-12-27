@@ -112,6 +112,16 @@ const stringRecordsOf = (
   };
 };
 
+const missingPlatformFields = (platform: Record<string, unknown>) =>
+  ["os", "architecture"].filter((name) => {
+    const value = platform[name];
+    return (
+      value === undefined ||
+      value === null ||
+      (typeof value === "string" && nonempty(value) === null)
+    );
+  });
+
 const platformOf = (
   value: unknown,
 ): OciImageLayoutIndex["entries"][number]["platform"] => {
@@ -216,16 +226,20 @@ const artifactTypeDefect = (
     ? undefined
     : "artifactType is not a string; it is omitted";
 
+type DescriptorRole = "content" | "index-entry";
+
 const descriptorMetadataDefects = (
   value: unknown,
   annotationDefect: string | undefined,
+  role: DescriptorRole,
 ): string[] => {
   if (!isRecord(value)) return [];
   const defects: string[] = [];
   const { platform } = value;
+  const isIndexEntry = role === "index-entry";
   const typeDefect = artifactTypeDefect(value);
   if (typeDefect !== undefined) defects.push(typeDefect);
-  if (platform !== undefined && platform !== null) {
+  if (platform !== undefined && (isIndexEntry || platform !== null)) {
     if (!isRecord(platform))
       defects.push("platform is not a JSON object; it is not modeled");
     else {
@@ -239,6 +253,11 @@ const descriptorMetadataDefects = (
         defects.push(
           `platform ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not a string; ${bad.length === 1 ? "it is" : "they are"} omitted`,
         );
+      if (isIndexEntry) {
+        const missing = missingPlatformFields(platform);
+        if (missing.length > 0)
+          defects.push(`platform lacks nonempty ${missing.join(", ")}`);
+      }
     }
   }
   if (annotationDefect !== undefined) defects.push(annotationDefect);
@@ -779,6 +798,8 @@ const parseConfig = (
   };
   charge(CONFIG_FACTS_BASE_BYTES);
   const defects: string[] = [];
+  const missing = missingPlatformFields(value);
+  if (missing.length > 0) defects.push(`lacks nonempty ${missing.join(", ")}`);
   const config = configSubobject(
     value.config ?? undefined,
     "config is not a JSON object; its runtime facts are not modeled",
@@ -1145,6 +1166,7 @@ const inventoryOciImageLayout = async (
     value: unknown,
     ownerDigest: string,
     annotationDefect: string | undefined,
+    role: DescriptorRole = "content",
   ): void => {
     const defect = descriptorSizeDefect(value);
     if (defect !== undefined)
@@ -1156,6 +1178,7 @@ const inventoryOciImageLayout = async (
     for (const metadataDefect of descriptorMetadataDefects(
       value,
       annotationDefect,
+      role,
     ))
       recordFinding(
         "malformed_blob_json",
@@ -1632,6 +1655,7 @@ const inventoryOciImageLayout = async (
         item,
         digest,
         annotationDefect,
+        "index-entry",
       );
       remember(descriptor.digest, descriptor.media_type, descriptor.size);
       if (!isOciKnownMediaType(descriptor.media_type)) {

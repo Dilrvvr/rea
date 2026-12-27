@@ -423,18 +423,24 @@ export const glbLayout = async (
   let externalImages = 0;
   const buffers = arrayOf(json["buffers"]);
   const firstBuffer = asRecord(buffers[0]);
-  const bufferLength = indexOf(firstBuffer?.["byteLength"]);
+  const bufferLength =
+    firstBuffer?.["uri"] === undefined
+      ? indexOf(firstBuffer?.["byteLength"])
+      : undefined;
   if (
     version === 2 &&
-    firstBuffer?.["uri"] === undefined &&
     bufferLength !== undefined &&
-    (bin === undefined ? at === declaredLength : bin.length < bufferLength)
+    (bin === undefined
+      ? at === declaredLength
+      : bin.length < bufferLength || bin.length - bufferLength > 3)
   ) {
     regionsExamined = "unknown";
     limitations.push(
       bin === undefined
         ? `GLB buffers[0] declares ${String(bufferLength)} embedded bytes but the file has no BIN chunk.`
-        : `The GLB BIN chunk declares ${String(bin.length)} bytes but buffers[0] requires ${String(bufferLength)}.`,
+        : bin.length < bufferLength
+          ? `The GLB BIN chunk declares ${String(bin.length)} bytes but buffers[0] requires ${String(bufferLength)}.`
+          : `The GLB BIN chunk contains ${String(bin.length - bufferLength)} bytes beyond buffers[0]. Alignment permits at most 3 padding bytes.`,
     );
   }
   const embeddedByteLimit =
@@ -484,6 +490,7 @@ export const glbLayout = async (
       embeddedByteLimit === undefined ||
       start === undefined ||
       length === undefined ||
+      length === 0 ||
       length > embeddedByteLimit - start
     ) {
       unresolvedImages++;

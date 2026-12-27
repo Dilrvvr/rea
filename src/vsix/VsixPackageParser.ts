@@ -342,7 +342,10 @@ type PackageJsonEntry =
   | { readonly kind: "resolved"; readonly path: string }
   | { readonly kind: "escaped"; readonly path: string };
 
-const packageJsonEntryPath = (value: unknown): PackageJsonEntry | null => {
+const packageJsonEntryPath = (
+  field: "main" | "browser",
+  value: unknown,
+): PackageJsonEntry | null => {
   if (typeof value !== "string" || value === "") return null;
   const relative = value.replace(/^\/+/u, "");
   const segments: string[] = [];
@@ -352,10 +355,11 @@ const packageJsonEntryPath = (value: unknown): PackageJsonEntry | null => {
     else if (segments.pop() === undefined)
       return { kind: "escaped", path: `extension/${relative}` };
   }
+  const path =
+    segments.length === 0 ? "extension" : `extension/${segments.join("/")}`;
   return {
     kind: "resolved",
-    path:
-      segments.length === 0 ? "extension" : `extension/${segments.join("/")}`,
+    path: field === "browser" && value.endsWith("/") ? `${path}/` : path,
   };
 };
 
@@ -563,6 +567,7 @@ const parseVsixManifestDocument = (
   const identityElement = metadataChild("Identity");
   const properties = metadataChild("Properties");
   const propertyById = new Map<string, string>();
+  const conflicting = new Set<string>();
   if (properties !== undefined)
     for (const property of xmlChildrenNamed(
       properties,
@@ -571,9 +576,18 @@ const parseVsixManifestDocument = (
     )) {
       const id = xmlTrimmedAttribute(property, "Id");
       const value = xmlTrimmedAttribute(property, "Value");
-      if (id !== null && value !== null && !propertyById.has(id))
-        propertyById.set(id, value);
+      if (id === null || value === null) continue;
+      const first = propertyById.get(id);
+      if (first === undefined) propertyById.set(id, value);
+      else if (first !== value) conflicting.add(id);
     }
+  const propertyValue = (id: string) => {
+    if (conflicting.has(id))
+      limitations.push(
+        `The extension.vsixmanifest property ${id} has conflicting values. REA uses the first nonempty value.`,
+      );
+    return propertyById.get(id);
+  };
   const assetsElement = xmlFirstChildNamed(root, "Assets", namespace);
   const assets: VsixPackage["assets"] =
     assetsElement === undefined
@@ -610,15 +624,15 @@ const parseVsixManifestDocument = (
             display_name: displayName,
             description,
           },
-    engine: propertyById.get("Microsoft.VisualStudio.Code.Engine") ?? null,
+    engine: propertyValue("Microsoft.VisualStudio.Code.Engine") ?? null,
     extensionDependencies: parseExtensionList(
-      propertyById.get("Microsoft.VisualStudio.Code.ExtensionDependencies"),
+      propertyValue("Microsoft.VisualStudio.Code.ExtensionDependencies"),
     ),
     extensionPack: parseExtensionList(
-      propertyById.get("Microsoft.VisualStudio.Code.ExtensionPack"),
+      propertyValue("Microsoft.VisualStudio.Code.ExtensionPack"),
     ),
     extensionKind: parseExtensionList(
-      propertyById.get("Microsoft.VisualStudio.Code.ExtensionKind"),
+      propertyValue("Microsoft.VisualStudio.Code.ExtensionKind"),
     ),
     assets,
   };
@@ -686,10 +700,10 @@ const parsePackageJsonDocument = (
       version: nonempty(record.version),
     },
     engine,
-    main: packageJsonEntryPath(record.main),
+    main: packageJsonEntryPath("main", record.main),
     mainDirectoryOnly:
       typeof record.main === "string" && isDirectoryPathForm(record.main),
-    browser: packageJsonEntryPath(record.browser),
+    browser: packageJsonEntryPath("browser", record.browser),
     activationEvents: asLiteralStringArray(record.activationEvents),
     contributes: {
       keys,
@@ -1237,7 +1251,7 @@ export const parseVsixPackage = async (
     const browserEntry =
       browserDeclared === null
         ? null
-        : browserPath === null
+        : browserPath === null || browserPath === "extension"
           ? { path: browserDeclared.path, present: false }
           : resolve(browserPath, [[browserPath, [browserSuffix]]]);
     const signatures = {
