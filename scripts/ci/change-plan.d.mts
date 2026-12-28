@@ -9,6 +9,7 @@ export interface ChangePlanRequest {
   readonly base: string | undefined;
   readonly head: string | undefined;
   readonly commentMerge?: string | undefined;
+  readonly workflowMerge?: string | undefined;
   readonly baselineReason?: string | undefined;
 }
 
@@ -43,6 +44,12 @@ export type ChangePlan = Readonly<Record<string, unknown>> & {
   readonly appleTestFiles: readonly string[];
   readonly appleSuites: readonly ("tests" | "formats" | "selected")[];
   readonly windowsTestFiles: readonly string[];
+  readonly windowsSuites: readonly (
+    | "capabilities"
+    | "package"
+    | "portable"
+    | "typecheck"
+  )[];
   readonly testShards: readonly string[];
   readonly typedLintFiles: readonly string[] | null;
 };
