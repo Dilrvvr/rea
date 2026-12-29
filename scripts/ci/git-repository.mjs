@@ -27,6 +27,18 @@ const prefetchBlobs = (cwd, paths, ...command) => {
   });
 };
 
+const regularFiles = (tree, include = () => true) => {
+  const files = [];
+  for (const entry of tree.split("\0")) {
+    if (!entry) continue;
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    if (!include(path)) continue;
+    if (!entry.startsWith("100644 ") && !entry.startsWith("100755 ")) return;
+    files.push(path);
+  }
+  return files;
+};
+
 export const gitRepository = (
   cwd = process.cwd(),
   { prefetch = false } = {},
@@ -34,6 +46,11 @@ export const gitRepository = (
   const maxBuffer = 512 * 1024 * 1024;
   const git = (...args) =>
     execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer }).trimEnd();
+  const listRegularFilesAtHead = (paths, include) =>
+    regularFiles(
+      git("--literal-pathspecs", "ls-tree", "-rz", "HEAD", "--", ...paths),
+      include,
+    );
   const readBlobs = (revision, paths, requests, limit = maxBuffer) => {
     if (!paths.length) return new Map();
     const output = execFileSync(
@@ -98,25 +115,19 @@ export const gitRepository = (
       return changes;
     },
     readFile: (revision, path) => git("show", `${revision}:${path}`),
-    regularFilesAtHead: (paths) => {
-      const modes = git(
+    listRegularFilesAtHead,
+    regularFilesAtHead: (paths) =>
+      listRegularFilesAtHead(paths)?.length === paths.length,
+    listFiles: (revision, paths) =>
+      git(
         "--literal-pathspecs",
         "ls-tree",
         "-rz",
-        "--format=%(objectmode)",
-        "HEAD",
+        "--name-only",
+        revision,
         "--",
         ...paths,
       )
-        .split("\0")
-        .filter(Boolean);
-      return (
-        modes.length === paths.length &&
-        modes.every((mode) => mode === "100644" || mode === "100755")
-      );
-    },
-    listFiles: (revision, directories) =>
-      git("ls-tree", "-r", "-z", "--name-only", revision, "--", ...directories)
         .split("\0")
         .filter(Boolean),
     readChangedBlobs: (base, staged, pathsById) => {
