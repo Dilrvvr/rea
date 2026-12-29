@@ -100,14 +100,52 @@ export function workflowCheckoutTests(files, listTests) {
 export const isCheckoutTest = (path) =>
   /^(src|tests)\/[\w./-]+\.test\.ts$/u.test(path);
 
-export function publicationCheckoutRules(includesTest) {
-  const rules = [];
-  if (!includesTest("tests/conformance/releaseConfiguration.test.ts"))
-    rules.push("!/CHANGELOG.md");
-  if (!includesTest("tests/conformance/cursorPlugin.test.ts"))
-    rules.push("!/assets/rea-plugin.png");
-  return rules;
+const releaseConfiguration = "tests/conformance/releaseConfiguration.test.ts";
+const cursorPlugin = "tests/conformance/cursorPlugin.test.ts";
+const readmeConsistency = "tests/conformance/readmeConsistency.test.ts";
+const productCatalog = "tests/boundary/filesystem/productCatalog.test.ts";
+const cliParity = "tests/boundary/cli/cliParityGoldens.test.ts";
+const testResources = {
+  "CHANGELOG.md": [releaseConfiguration],
+  "assets/rea-plugin.png": [cursorPlugin],
+  ".cursor-plugin/": [releaseConfiguration, cursorPlugin],
+  "licenses/": ["tests/boundary/process/packageNoticeLinks.test.ts"],
+  "docs/readme/": [readmeConsistency, productCatalog, CI_CHANGE_SCOPE_TEST],
+  "docs/verification/analysis-efficiency/": [readmeConsistency],
+  "docs/development/": [productCatalog],
+  "docs/getting-started/": [
+    productCatalog,
+    readmeConsistency,
+    releaseConfiguration,
+    cursorPlugin,
+  ],
+  "docs/providers/": [
+    productCatalog,
+    "tests/conformance/architectureVariantDocs.test.ts",
+  ],
+  "docs/reference/": [
+    productCatalog,
+    "src/domain/numericLimitRegistry.test.ts",
+    "tests/conformance/artifactComparisonDocs.test.ts",
+  ],
+  "tests/fixtures/cli-parity/": [cliParity],
+  "tests/support/analysis-efficiency/": [
+    readmeConsistency,
+    "tests/boundary/browser/electronActiveHook.test.ts",
+    "tests/boundary/cli/nativeEfficiencyComparison.test.ts",
+    "tests/evaluation/analysisEfficiencyComparison.test.ts",
+  ],
+};
+
+export function testResourceRules(includesTest, inherited = []) {
+  return Object.entries(testResources)
+    .filter(([, readers]) => !readers.some(includesTest))
+    .map(([path]) => "!/" + path)
+    .filter((rule) => !inherited.includes(rule));
 }
+
+export const builtTestResourceRules = () =>
+  testResourceRules((test) => projectForTest(test).group === "built");
 
 export function testCheckout(rules, files = []) {
   if (!files.every(isCheckoutTest)) return "";
@@ -311,8 +349,10 @@ const NIX_CHECK_INPUTS = new Set([
   "nix/test-vm.nix",
 ]);
 export const isNixCheckInput = (path) => NIX_CHECK_INPUTS.has(path);
+const BUILD_ARCHIVE = "scripts/ci/archive-build-sources.sh";
+const BUILD_ARCHIVE_TEST = "tests/boundary/filesystem/ciBuildArchives.test.ts";
 const NIX_CHECK_TESTS = [
-  "tests/boundary/filesystem/ciBuildArchives.test.ts",
+  BUILD_ARCHIVE_TEST,
   "tests/boundary/filesystem/nixRegistration.test.ts",
   "tests/boundary/filesystem/nixToolchain.test.ts",
   "tests/boundary/filesystem/nixWorkflow.test.ts",
@@ -337,6 +377,14 @@ const SHARED_WORKFLOW_TESTS = [
   "tests/boundary/filesystem/ciRequiredLanes.test.ts",
   "tests/boundary/filesystem/workflowActionPinning.test.ts",
 ];
+const RELEASE_WORKFLOW_TESTS = [
+  ...SHARED_WORKFLOW_TESTS,
+  "tests/boundary/filesystem/ciVerifiedPackage.test.ts",
+  "tests/boundary/filesystem/mcpRegistryPublication.test.ts",
+  "tests/boundary/filesystem/releaseCheckpoint.test.ts",
+  "tests/boundary/filesystem/releaseRecovery.test.ts",
+  "tests/boundary/filesystem/releaseWorkflow.test.ts",
+];
 const ROUTING_TESTS = [
   "tests/boundary/filesystem/ciChangePlanLifecycleScripts.test.ts",
   CI_CHANGE_SCOPE_TEST,
@@ -348,10 +396,24 @@ const ROUTING_TESTS = [
   CI_TEST_SELECTION_TEST,
   CURATED_WINDOWS_TEST,
 ];
+const workflowPath = (name) => `.github/workflows/${name}.yml`;
+const CI_WORKFLOW_READER = "tests/support/workflowSteps.ts";
+const CI_COMPANION_WORKFLOWS = {
+  mutation: [
+    "tests/boundary/filesystem/ciFeedback.test.ts",
+    "tests/boundary/filesystem/mutationWorkflow.test.ts",
+    "tests/boundary/filesystem/reverseToolsMutationConfig.test.ts",
+  ],
+  pages: [],
+};
 const CI_TEST_GROUPS = [
   {
     kind: "CI workflow",
     inputs: [CI_WORKFLOW],
+    companions: [
+      CI_WORKFLOW_READER,
+      ...Object.keys(CI_COMPANION_WORKFLOWS).map(workflowPath),
+    ],
     tests: [
       ...SHARED_WORKFLOW_TESTS,
       ...ROUTING_TESTS,
@@ -359,6 +421,40 @@ const CI_TEST_GROUPS = [
       "tests/boundary/filesystem/ciStaticArtifacts.test.ts",
       "tests/boundary/filesystem/ciVerifiedPackage.test.ts",
       "tests/boundary/filesystem/releaseWorkflow.test.ts",
+    ],
+  },
+  {
+    kind: "release workflow",
+    inputs: [
+      ".github/workflows/release.yml",
+      ".github/workflows/release-recovery.yml",
+    ],
+    companions: [
+      "docs/development/releasing.md",
+      "tests/support/workflowGit.ts",
+    ],
+    tests: RELEASE_WORKFLOW_TESTS,
+  },
+  {
+    kind: "release recovery",
+    inputs: ["scripts/ci/release-recovery.mjs"],
+    tests: [
+      ...RELEASE_WORKFLOW_TESTS,
+      "tests/boundary/filesystem/ciCodeqlScope.test.ts",
+      CURATED_WINDOWS_TEST,
+    ],
+  },
+  {
+    kind: "comment checker",
+    inputs: [
+      "scripts/lint/new-comments.mjs",
+      "scripts/lint/fixture-comments.mjs",
+    ],
+    tests: [
+      ...SHARED_WORKFLOW_TESTS,
+      "tests/boundary/filesystem/ciPrEvents.test.ts",
+      "tests/boundary/filesystem/ciTestReports.test.ts",
+      "tests/boundary/filesystem/newComments.test.ts",
     ],
   },
   {
@@ -469,10 +565,7 @@ const EXPLICIT_TEST_OWNERS = [
     "tests/boundary/pcap/pcapProviderCrossPlatform.test.ts",
     "tests/boundary/pcap/pcapProviderWindowsStubs.test.ts",
   ].map((owner) => ["tests/fixtures/pcap/{tshark,capinfos}-stub.cmd", owner]),
-  [
-    "tests/fixtures/cli-parity/*.txt",
-    "tests/boundary/cli/cliParityGoldens.test.ts",
-  ],
+  ["tests/fixtures/cli-parity/*.txt", cliParity],
   [
     "tests/boundary/cli/cliContractSchemaParity.uncomparable.json",
     "tests/boundary/cli/cliContractSchemaParity.test.ts",
@@ -487,6 +580,7 @@ const WEBSITE_WORKFLOW_TEST =
   "tests/boundary/filesystem/releaseWorkflow.test.ts";
 const VERIFIER_WORKFLOW_OWNERS = new Map(
   Object.entries({
+    ...CI_COMPANION_WORKFLOWS,
     codeql: ["tests/boundary/filesystem/ciCodeqlScope.test.ts"],
     "ghidra-bridge-sources": [
       PROVIDER_CHECKOUT_TEST,
@@ -498,9 +592,7 @@ const VERIFIER_WORKFLOW_OWNERS = new Map(
     "real-apk-signature": [PROVIDER_CHECKOUT_TEST],
     "real-binary-layout": [PROVIDER_CHECKOUT_TEST],
     "real-browser": [PROVIDER_CHECKOUT_TEST],
-    "real-client-registration": [
-      "tests/boundary/filesystem/ciBuildArchives.test.ts",
-    ],
+    "real-client-registration": [BUILD_ARCHIVE_TEST],
     "real-cutter": [
       PROVIDER_CHECKOUT_TEST,
       "tests/boundary/cli/cutterVerifierPlatform.test.ts",
@@ -523,6 +615,7 @@ const VERIFIER_WORKFLOW_OWNERS = new Map(
     "real-recorded-crash": [PROVIDER_CHECKOUT_TEST],
     "real-rizin": [],
     "real-signal-recording": ["tests/evaluation/providerRequiredCases.test.ts"],
+    "real-termux": [BUILD_ARCHIVE_TEST],
     "real-web-network-captures": [
       PROVIDER_CHECKOUT_TEST,
       "tests/boundary/filesystem/nativeProfileDownload.test.ts",
@@ -534,14 +627,20 @@ const VERIFIER_WORKFLOW_OWNERS = new Map(
     "website-contributors": [WEBSITE_WORKFLOW_TEST],
     "website-pages": [WEBSITE_WORKFLOW_TEST],
   }).map(([name, owners]) => [
-    `.github/workflows/${name}.yml`,
+    workflowPath(name),
     [...SHARED_WORKFLOW_TESTS, ...owners],
   ]),
+);
+const ARCHIVE_WORKFLOWS = new Map(
+  [...VERIFIER_WORKFLOW_OWNERS].filter(([, tests]) =>
+    tests.includes(BUILD_ARCHIVE_TEST),
+  ),
 );
 const TEST_INVENTORY_OWNER = "tests/boundary/filesystem/ciTestProjects.test.ts";
 const explicitTestOwners = (path) => [
   ...new Set([
     ...(isNixCheckInput(path) ? NIX_CHECK_TESTS : []),
+    ...(path === BUILD_ARCHIVE ? [...ARCHIVE_WORKFLOWS.values()].flat() : []),
     ...(VERIFIER_WORKFLOW_OWNERS.get(path) ?? []),
     ...(ciTestGroupFor(path)?.tests ?? []),
     ...EXPLICIT_TEST_OWNERS.filter(([pattern]) =>
@@ -551,7 +650,8 @@ const explicitTestOwners = (path) => [
   ]),
 ];
 const isVerifier = (path) =>
-  /^scripts\/(verify-[^/]+|verify\/.+)\.mjs$/u.test(path);
+  /^scripts\/(verify-[^/]+|verify\/.+)\.m[jt]s$/u.test(path);
+const isTypedVerifier = (path) => path.endsWith(".mts") && isVerifier(path);
 const isScriptLibrary = (path) =>
   !isCheckerInput(path) &&
   /^scripts\/(?:lib|fixtures)\/.+\.m?[jt]s$/u.test(path);
@@ -570,7 +670,7 @@ const isHelper = (path) =>
 const STATIC_CHECKER_CONFIG =
   /^(?:tsconfig(?:\..+)?\.json|\.oxlintrc\.json|\.oxfmtrc\.json|\.jscpd\.json|knip\.json|stryker(?:\..+)?\.config\.mjs)$/u;
 const isScriptConsumer = (path) =>
-  !isHelper(path) &&
+  (!isHelper(path) || isTypedVerifier(path)) &&
   !isCheckerInput(path) &&
   !STATIC_CHECKER_CONFIG.test(path) &&
   !path.startsWith(".github/ISSUE_TEMPLATE/") &&
@@ -593,6 +693,7 @@ const isProse = (path) =>
   path.startsWith("licenses/");
 const requiresTestConsumer = (path) =>
   (isFixturePath(path) ||
+    isTypedVerifier(path) ||
     (path.startsWith("tests/support/") && path.endsWith(".ts"))) &&
   !isTest(path) &&
   !isProse(path) &&
@@ -607,6 +708,7 @@ const untracedInput = (path) =>
   !isTest(path) &&
   SHARED_BOUNDARY.test(path) &&
   path !== LANE_PATHS &&
+  path !== BUILD_ARCHIVE &&
   !FULL_COVERAGE_REPORT_INPUTS.includes(path) &&
   !ciTestGroupFor(path) &&
   !PR_CI_HEALTH_INPUTS.includes(path)
@@ -647,14 +749,17 @@ export function traceAffectedTests({ files, snapshot }) {
       (path) =>
         path === LANE_PATHS || path === "CHANGELOG.md" || isOwnedWorkflow(path),
     );
-  for (const { kind, inputs } of CI_TEST_GROUPS) {
+  for (const { kind, inputs, companions = [] } of CI_TEST_GROUPS) {
     if (!files.some((path) => inputs.includes(path))) continue;
     for (const input of inputs)
       if (!trackedSet.has(input))
         untraced.push(`Missing ${kind} input: ${input}`);
     checkCompanions(
       kind,
-      (path) => inputs.includes(path) || CI_TEST_DOCS.has(path),
+      (path) =>
+        inputs.includes(path) ||
+        companions.includes(path) ||
+        CI_TEST_DOCS.has(path),
     );
   }
   if (files.some(isNixCheckInput)) {
@@ -669,14 +774,23 @@ export function traceAffectedTests({ files, snapshot }) {
         path === "docs/getting-started/installation.md",
     );
   }
-  if (!changesPathTable && files.some(isOwnedWorkflow))
+  const changesArchive = files.includes(BUILD_ARCHIVE);
+  if (changesArchive)
+    for (const workflow of ARCHIVE_WORKFLOWS.keys())
+      if (!trackedSet.has(workflow))
+        untraced.push(`Missing build archive workflow: ${workflow}`);
+  const isWorkflowInput = changesArchive
+    ? (path) => path === BUILD_ARCHIVE || ARCHIVE_WORKFLOWS.has(path)
+    : isOwnedWorkflow;
+  const changesWorkflow = files.includes(CI_WORKFLOW);
+  if (!changesPathTable && !changesWorkflow && files.some(isWorkflowInput))
     checkCompanions(
-      "verifier workflow",
+      changesArchive ? "build archive" : "verifier workflow",
       (path) =>
-        isOwnedWorkflow(path) ||
+        isWorkflowInput(path) ||
         CI_TEST_DOCS.has(path) ||
         path === "tests/support/workflowGit.ts" ||
-        path === "tests/support/workflowSteps.ts",
+        path === CI_WORKFLOW_READER,
     );
   const sources = snapshot.read([...tests, ...helpers]);
   const references = new Map();
@@ -703,11 +817,11 @@ export function traceAffectedTests({ files, snapshot }) {
   const changedNonModuleFixtures = files.filter(isNonModuleFixture);
   const changedTests = files.filter(isTest);
   for (const path of changedTests) select(path, "changed");
-  if (files.includes(CI_WORKFLOW)) {
-    const reader = "tests/support/workflowSteps.ts";
-    if (!trackedSet.has(reader))
-      untraced.push(`Missing CI workflow reader: ${reader}`);
-    changedModules.push(reader);
+  if (changesWorkflow) {
+    if (!trackedSet.has(CI_WORKFLOW_READER))
+      untraced.push(`Missing CI workflow reader: ${CI_WORKFLOW_READER}`);
+    if (!changedModules.includes(CI_WORKFLOW_READER))
+      changedModules.push(CI_WORKFLOW_READER);
     for (const path of tests)
       if (
         path.startsWith("tests/boundary/filesystem/ci") ||
@@ -789,7 +903,10 @@ export function traceAffectedTests({ files, snapshot }) {
   };
 
   for (const input of files.filter(requiresTestConsumer))
-    if (!hasTestConsumer(input))
+    if (
+      (isTypedVerifier(input) && !trackedSet.has(input)) ||
+      !hasTestConsumer(input)
+    )
       untraced.push(`Input is not traced to tests: ${input}`);
   for (const library of changedModules.filter(isScriptLibrary))
     if (!hasTestConsumer(library))

@@ -8,15 +8,20 @@ import {
 import { planChanges } from "./change-plan.mjs";
 import { gitRepository } from "./git-repository.mjs";
 import { CI_FLAGS as flags, testShardJob } from "./lanes.mjs";
-import { CI_CHANGE_SCOPE_TEST, CURATED_WINDOWS_TEST } from "./scopes.mjs";
+import {
+  CI_CHANGE_SCOPE_TEST,
+  CURATED_WINDOWS_TEST,
+  WINDOWS_PACKAGE_TESTS,
+} from "./scopes.mjs";
 import { summaryTextLine } from "./summary-text.mjs";
 import {
   SELECTION_CAP,
   additionalCheckoutTests,
+  builtTestResourceRules,
   linuxX64TestShards,
   providerCoverageTests,
-  publicationCheckoutRules,
   testCheckout,
+  testResourceRules,
   workflowCheckoutTests,
 } from "./test-selection.mjs";
 
@@ -24,7 +29,10 @@ const builtTestPatterns = BUILT_TEST_PROJECTS.flatMap(({ include }) => include);
 
 async function sourceTestCheckout() {
   return testCheckout(
-    builtTestPatterns.map((pattern) => "!/" + pattern),
+    [
+      ...testResourceRules((test) => projectForTest(test).group === "source"),
+      ...builtTestPatterns.map((pattern) => "!/" + pattern),
+    ],
     (await providerCoverageTests()).filter((path) => path.startsWith("tests/")),
   );
 }
@@ -47,6 +55,24 @@ async function testCheckouts(plan, repository, windowsCandidates) {
     test_report_checkout: "",
     test_x64_checkout: "",
     test_windows_checkout: "",
+    test_windows_package_checkout:
+      plan.package && repository.regularFilesAtHead(WINDOWS_PACKAGE_TESTS)
+        ? testCheckout(
+            [
+              "!/CHANGELOG.md",
+              "!/docs/**",
+              "/docs/getting-started/portable-windows.md",
+              "!/scripts/*/",
+              "/scripts/lib/",
+              "!/src/**/*.fixture.ts",
+              "!/**/*.test.ts",
+              "!/tests/*/",
+              "/tests/support/",
+              "/tests/fixtures/*.ts",
+            ],
+            WINDOWS_PACKAGE_TESTS,
+          )
+        : "",
   };
   if (windowsCandidates.mode === "selected") {
     const { files } = windowsCandidates;
@@ -65,11 +91,10 @@ async function testCheckouts(plan, repository, windowsCandidates) {
       [CI_CHANGE_SCOPE_TEST, CURATED_WINDOWS_TEST],
       listTests,
     );
+    const inherited = builtTestResourceRules();
     checkouts.test_shard_checkout = testCheckout(
       [
-        ...publicationCheckoutRules(
-          (test) => projectForTest(test).group === "built",
-        ),
+        ...inherited,
         "!/**/*.test.ts",
         ...builtTestPatterns.map((pattern) => "/" + pattern),
       ],
@@ -77,7 +102,13 @@ async function testCheckouts(plan, repository, windowsCandidates) {
     );
     checkouts.test_source_checkout = await sourceTestCheckout();
     checkouts.test_x64_checkout = testCheckout(
-      ["!/**/*.test.ts"],
+      [
+        "!/**/*.test.ts",
+        ...testResourceRules(
+          (test) => LINUX_X64_BUILT_TEST_FILES.includes(test),
+          inherited,
+        ),
+      ],
       LINUX_X64_BUILT_TEST_FILES,
     );
     return checkouts;
@@ -89,7 +120,7 @@ async function testCheckouts(plan, repository, windowsCandidates) {
   checkouts.test_shard_checkout = await selectedTestCheckout(
     files,
     listTests,
-    publicationCheckoutRules((test) => files.includes(test)),
+    testResourceRules((test) => files.includes(test)),
   );
   return checkouts;
 }
@@ -160,7 +191,19 @@ const windowsCandidates =
         files: windowsTestFiles,
         shards: 1,
       };
-if (process.env.GITHUB_OUTPUT)
+if (process.env.GITHUB_OUTPUT) {
+  const checkouts = await testCheckouts(plan, repository, windowsCandidates);
+  const independentSourceShard =
+    testSelection.mode === "selected" &&
+    testSelection.shards === 1 &&
+    checkouts.test_shard_checkout !== "" &&
+    plan.package === false &&
+    plan.apple === false &&
+    plan.appleTestFiles.length === 0 &&
+    windowsTestFiles.length === 0 &&
+    testSelection.files.every(
+      (file) => projectForTest(file).group === "source",
+    );
   appendFileSync(
     process.env.GITHUB_OUTPUT,
     Object.entries({
@@ -182,23 +225,26 @@ if (process.env.GITHUB_OUTPUT)
             shards: 1,
           })
         : "",
+      select_apple_packaged_tests: plan.selectApplePackagedTests,
       apple_suites: JSON.stringify(plan.appleSuites),
       advertised_schema_checks: plan.advertisedSchemaChecks,
       test_shadow: recordedShadow,
       test_mode: testSelection.mode,
       test_shards: JSON.stringify(testShards),
-      ...(await testCheckouts(plan, repository, windowsCandidates)),
+      ...checkouts,
       test_x64_shards: JSON.stringify(linuxX64TestShards(tier, testSelection)),
       test_shard_job: testShardJob(
         process.env.GITHUB_EVENT_NAME,
         tier,
         testSelection.mode,
+        independentSourceShard,
       ),
       typed_lint_files: JSON.stringify(typedLintFiles),
     })
       .map(([key, value]) => `${key}=${value}\n`)
       .join(""),
   );
+}
 if (process.env.GITHUB_STEP_SUMMARY)
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,

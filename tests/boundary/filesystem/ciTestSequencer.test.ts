@@ -12,6 +12,7 @@ import {
   SELECTION_TEST_FIXTURES,
 } from "../../../scripts/ci/scopes.mjs";
 import { planTestShardInputs } from "../../../scripts/ci/plan-test-shards.mjs";
+import { projectForTest } from "../../../scripts/lib/test-projects.mjs";
 import {
   commitWorkflowInputs,
   workflowGit,
@@ -129,10 +130,10 @@ it("keeps timed shard order when Vitest sorts with a separate sequencer", async 
 
 async function timedCheckout(
   tier: "fast" | "full",
-  projects: ("boundary" | "evaluation" | "conformance")[],
   names: string[],
   inputs: string[] = [],
 ) {
+  const projects = new Set(names.map(projectForTest));
   const root = await createTestTempDirectory("rea-planned-shard-");
   await commitWorkflowInputs(
     root,
@@ -143,10 +144,11 @@ async function timedCheckout(
       root,
       config: false,
       watch: false,
-      projects: projects.map((project) => ({
+      projects: Array.from(projects, ({ name, include, exclude = [] }) => ({
         test: {
-          name: project,
-          include: [`tests/${project}/**/*.test.ts`],
+          name,
+          include: [...include],
+          exclude: [...exclude],
           maxWorkers: 1,
         },
       })),
@@ -164,7 +166,21 @@ async function timedCheckout(
       files: names.map((name) => ({ name, durationMs: 1 })),
     }),
   );
-  const encoded = await planTestShardInputs(vitest, tier);
+  const historyOutput = join(root, "staged");
+  await mkdir(join(root, "previous-2"));
+  await writeFile(
+    join(root, "previous-2", "test-results.json"),
+    JSON.stringify({
+      version: 1,
+      success: true,
+      files: [{ name: names[0], durationMs: 7 }],
+    }),
+  );
+  const encoded = await planTestShardInputs(vitest, tier, historyOutput);
+  const weights = await readTestHistory(historyOutput, root);
+  expect(weights).toEqual(await readTestHistory(root, root));
+  expect(weights?.get(names[0]!)).toBe(4);
+  vi.stubEnv("REA_CI_TEST_HISTORY_DIRECTORY", historyOutput);
   const plan = z
     .record(z.string(), z.object({ files: z.string(), inputs: z.string() }))
     .parse(JSON.parse(encoded ?? "null"));
@@ -184,17 +200,29 @@ it("includes nested test inputs only on the coverage shard that reads them", asy
   const fixtures = Object.values(SELECTION_TEST_FIXTURES);
   const release = "tests/conformance/releaseConfiguration.test.ts";
   const plugin = "tests/conformance/cursorPlugin.test.ts";
-  const { plan, shards } = await timedCheckout(
-    "full",
-    ["evaluation", "conformance"],
-    [
-      release,
-      plugin,
-      CI_TEST_SELECTION_TEST,
-      ...fixtures,
-      ...Array.from({ length: 164 }, (_, i) => `tests/evaluation/${i}.test.ts`),
-    ],
-  );
+  const readmes = "tests/conformance/readmeConsistency.test.ts";
+  const catalog = "tests/boundary/filesystem/productCatalog.test.ts";
+  const variants = "tests/conformance/architectureVariantDocs.test.ts";
+  const comparison = "tests/conformance/artifactComparisonDocs.test.ts";
+  const parity = "tests/boundary/cli/cliParityGoldens.test.ts";
+  const efficiency = [
+    "tests/boundary/browser/electronActiveHook.test.ts",
+    "tests/boundary/cli/nativeEfficiencyComparison.test.ts",
+    "tests/evaluation/analysisEfficiencyComparison.test.ts",
+  ];
+  const { plan, shards } = await timedCheckout("full", [
+    release,
+    plugin,
+    readmes,
+    catalog,
+    variants,
+    comparison,
+    parity,
+    ...efficiency,
+    CI_TEST_SELECTION_TEST,
+    ...fixtures,
+    ...Array.from({ length: 164 }, (_, i) => `tests/evaluation/${i}.test.ts`),
+  ]);
   expect(Object.keys(plan)).toEqual(
     Array.from({ length: 12 }, (_, i) => `${i + 1}/12`),
   );
@@ -206,13 +234,31 @@ it("includes nested test inputs only on the coverage shard that reads them", asy
       : [];
     if (!assigned.includes(release)) expected.push("!/CHANGELOG.md");
     if (!assigned.includes(plugin)) expected.push("!/assets/rea-plugin.png");
+    if (!assigned.includes(release) && !assigned.includes(plugin))
+      expected.push("!/.cursor-plugin/");
+    if (!assigned.includes(readmes))
+      expected.push("!/docs/verification/analysis-efficiency/");
+    if (!assigned.includes(readmes) && !assigned.includes(catalog))
+      expected.push("!/docs/readme/");
+    if (!assigned.includes(catalog)) {
+      expected.push("!/docs/development/");
+      if (!assigned.includes(variants)) expected.push("!/docs/providers/");
+      if (!assigned.includes(comparison)) expected.push("!/docs/reference/");
+      if (![release, plugin, readmes].some((test) => assigned.includes(test)))
+        expected.push("!/docs/getting-started/");
+    }
+    expected.push("!/licenses/");
+    if (!assigned.includes(parity))
+      expected.push("!/tests/fixtures/cli-parity/");
+    if (![readmes, ...efficiency].some((test) => assigned.includes(test)))
+      expected.push("!/tests/support/analysis-efficiency/");
     expect(inputs.split("\n").filter(Boolean).toSorted()).toEqual(
       expected.toSorted(),
     );
   }
 });
 
-it("checks timed assignments against Git and only runs the assigned tests", async ({
+it("runs only assigned tests and preserves weights when Git requires a full checkout", async ({
   onTestFinished,
 }) => {
   onTestFinished(() => {
@@ -222,7 +268,6 @@ it("checks timed assignments against Git and only runs the assigned tests", asyn
   const input = "src/process/ExecFileOutput.test.ts";
   const { root, vitest, plan, shards } = await timedCheckout(
     "fast",
-    ["boundary"],
     [
       scope,
       ...Array.from({ length: 107 }, (_, i) => `tests/boundary/${i}.test.ts`),
@@ -232,8 +277,21 @@ it("checks timed assignments against Git and only runs the assigned tests", asyn
   expect(Object.keys(plan)).toEqual(
     Array.from({ length: 9 }, (_, i) => `${i + 1}/10`),
   );
-  for (const { files, inputs } of shards)
-    expect(inputs).toBe(files.split("\n").includes(scope) ? input : "");
+  for (const { files, inputs } of shards) {
+    const readsScope = files.split("\n").includes(scope);
+    const expected = [
+      ...(readsScope ? [input] : []),
+      "!/licenses/",
+      ...(readsScope ? [] : ["!/docs/readme/"]),
+      "!/docs/development/",
+      "!/docs/getting-started/",
+      "!/docs/providers/",
+      "!/docs/reference/",
+      "!/tests/fixtures/cli-parity/",
+      "!/tests/support/analysis-efficiency/",
+    ];
+    expect(inputs.split("\n")).toEqual(expected);
+  }
   const specs = await vitest.globTestSpecifications();
   const sequencer = new CiTestSequencer(vitest);
   const paths = (files: typeof specs) =>
@@ -253,7 +311,13 @@ it("checks timed assignments against Git and only runs the assigned tests", asyn
   }
   await workflowGit(root, ["rm", "--cached", scope]);
   await workflowGit(root, ["commit", "-qm", "leave an untracked test"]);
-  await expect(planTestShardInputs(vitest, "fast")).resolves.toBeUndefined();
+  const fallback = join(root, "fallback");
+  await expect(
+    planTestShardInputs(vitest, "fast", fallback),
+  ).resolves.toBeUndefined();
+  expect(await readTestHistory(fallback, root)).toEqual(
+    await readTestHistory(root, root),
+  );
 });
 
 it("requires a successful v1 timing report and finite durations", () => {
