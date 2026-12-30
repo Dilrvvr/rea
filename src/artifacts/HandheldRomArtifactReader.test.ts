@@ -65,6 +65,53 @@ describe("Game Boy ROM reader", () => {
     });
   });
 
+  it.each([
+    [0, "japan"],
+    [1, "overseas"],
+    [2, null],
+    [0xff, null],
+  ] as const)(
+    "reports the destination and coverage for Game Boy code %i",
+    async (destinationCode, destination) => {
+      const rom = gameBoyRom({ destinationCode });
+      const result = await readArtifactEntries(
+        new GameBoyRomArtifactReader(await write(rom, "game.gb")),
+      );
+      expect(result.metadata).toMatchObject({
+        destination_code: destinationCode,
+        destination,
+        header_checksum: { status: "match" },
+        global_checksum: { status: "match" },
+      });
+      expect(result.coverage).toEqual([
+        destination === null
+          ? {
+              status: "unknown",
+              limitations: [expect.stringContaining("Destination code")],
+            }
+          : { status: "complete", limitations: [] },
+      ]);
+      expect(result.contents.get("program.bin")?.equals(rom)).toBe(true);
+    },
+  );
+
+  it("carries an unassigned destination through inventory with valid checksums", async () => {
+    const rom = gameBoyRom({ destinationCode: 0x80 });
+    const graph = await inventoryArtifact(await write(rom, "game.gbc"));
+    expect(graph.manifest.root_format).toBe("game-boy-rom");
+    expect(graph.manifest.root_sha256).toBe(sha256(rom));
+    expect(graph.coverage.status).toBe("unknown");
+    expect(
+      graph.occurrences.find((row) => row.logical_path === ".")
+        ?.format_metadata,
+    ).toMatchObject({
+      kind: "game-boy-rom",
+      destination_code: 0x80,
+      destination: null,
+      header_checksum: { status: "match" },
+      global_checksum: { status: "match" },
+    });
+  });
   it("inventories a bad global checksum as unknown coverage", async () => {
     const rom = gameBoyRom({ badGlobalChecksum: true });
     const graph = await inventoryArtifact(await write(rom, "game.gbc"));
@@ -215,6 +262,24 @@ describe("Game Boy Advance ROM reader", () => {
       expect(result.contents.get("program.bin")?.equals(rom)).toBe(true);
     },
   );
+
+  it("reports missing multiboot entry instruction bytes as unknown coverage", async () => {
+    const rom = gbaRom({ ramEntryWord: 0xea00_03ce });
+    const result = await readArtifactEntries(
+      new GbaRomArtifactReader(await write(rom, "short-multiboot.gba")),
+    );
+    expect(result.coverage).toEqual([
+      {
+        status: "unknown",
+        limitations: [
+          expect.stringContaining(
+            "The multiboot RAM entry branch targets offset 0x1000, but its 4-byte instruction is not fully present",
+          ),
+        ],
+      },
+    ]);
+    expect(result.contents.get("program.bin")?.equals(rom)).toBe(true);
+  });
 
   it("classifies by content and extracts program.bin byte-identical", async () => {
     const rom = gbaRom({ badComplement: true });
